@@ -2793,7 +2793,6 @@ void NEP::heteroclinicStudy()
 
 void NEP::gradientDescentAscent()
 {
-  
 
   setTimeNormalizationFactor(1.);
 
@@ -2914,8 +2913,8 @@ void NEP::gradientDescentAscent()
   lambdaArray = nepsolver->GDAlambdaArrayFromQP(g_qcurve, g_pcurve, hamiltCurve, dHdpCurve, alpha->floatValue(), ds); 
   juce::Array<double> cumulAction = nepsolver->GDAcalculateAction(g_qcurve, g_pcurve, lambdaArray, false);
   juce::Array<double> cumulAction_stat = nepsolver->GDAcalculateAction(g_qcurve, g_pcurve, lambdaArray, true);
-  double action = cumulAction.getLast();
-  double action_stat = cumulAction_stat.getLast();
+  action = cumulAction.getLast();
+  action_stat = cumulAction_stat.getLast();
   actionDescent.add(cumulAction);
   actionDescent_stat.add(cumulAction_stat);
 
@@ -3366,8 +3365,8 @@ void NEP::gradientDescentAscent()
       juce::Array<double> newlambdaArray = nepsolver->GDAlambdaArrayFromQP(g_qcurve, g_pcurve, hamiltCurve, dHdpCurve, alpha->floatValue(), ds); 
       juce::Array<double> cumulAction = nepsolver->GDAcalculateAction(g_qcurve, g_pcurve, newlambdaArray, false); 
       juce::Array<double> cumulAction_stat = nepsolver->GDAcalculateAction(g_qcurve, g_pcurve, newlambdaArray, true); 
-      double action = cumulAction.getLast();
-      double action_stat = cumulAction_stat.getLast();
+      action = cumulAction.getLast();
+      action_stat = cumulAction_stat.getLast();
       actionDescent.add(cumulAction);
       actionDescent_stat.add(cumulAction_stat);
       nep = action;
@@ -3414,9 +3413,9 @@ void NEP::gradientDescentAscent()
       }
 
       // message to async
-      nepNotifier.addMessage(new NEPEvent(NEPEvent::NEWSTEP, this, gdaNsteps, action, vecabsH));
+      nepNotifier.addMessage(new NEPEvent(NEPEvent::NEWSTEP, this, gdaNsteps, action_stat, vecabsH));
       if (oscillates)
-        nepNotifier.addMessage(new NEPEvent(NEPEvent::NOISY, this, gdaNsteps, action, vecabsH));
+        nepNotifier.addMessage(new NEPEvent(NEPEvent::NOISY, this, gdaNsteps, action_stat, vecabsH));
     } // end if isCheck
   } // end while
 
@@ -3430,7 +3429,7 @@ void NEP::gradientDescentAscent()
     GDAsaveLastIterationToFile();
   }
 
-  gdaFinish(action);
+  gdaFinish(action, action_stat);
 
 }
 
@@ -3444,7 +3443,7 @@ void NEP::gradientDescentAscent()
     nepNotifier.addMessage(new NEPEvent(NEPEvent::ERROR, this));
   }
 
-void NEP::gdaFinish(const double& currentAction)
+void NEP::gdaFinish(const double& currentAction, const double & currentAction_stat)
 {
   //cout << "NEP::gdaFinish()" << endl;
   juce::Array<double> absH;
@@ -3452,7 +3451,7 @@ void NEP::gdaFinish(const double& currentAction)
   {
     absH.add(std::abs(nepsolver->evalHamiltonian(g_qcurve.getUnchecked(p), g_pcurve.getUnchecked(p))));
   }
-  nepNotifier.addMessage(new NEPEvent(NEPEvent::FINISHED, this, gdaNsteps, currentAction));
+  nepNotifier.addMessage(new NEPEvent(NEPEvent::FINISHED, this, gdaNsteps, currentAction_stat));
   //stopThread(1);
 }
 
@@ -3546,7 +3545,7 @@ void NEP::GDAresetCurves()
   //actionDescent.add(cumulAction);
 
   // message to async
-  nepNotifier.addMessage(new NEPEvent(NEPEvent::WILL_START, this, 0, action, {}));
+  nepNotifier.addMessage(new NEPEvent(NEPEvent::WILL_START, this, 0, action_stat, {}));
  
 }
 
@@ -3607,15 +3606,15 @@ bool NEP::GDAoscillates(int & flagOscillation)
   bool oscillates = false;
   int testpoints = 20;
 
-  if (actionDescent.size()<testpoints)
+  if (actionDescent_stat.size()<testpoints)
     return oscillates;
   
   //cout << "GDAoscillates()" << endl;
 
-  if (actionDescent.size()-1-flagOscillation < testpoints)
+  if (actionDescent_stat.size()-1-flagOscillation < testpoints)
     return oscillates;
 
-  int N = actionDescent.size();
+  int N = actionDescent_stat.size();
   
 
   juce::Array<double> diffAct;
@@ -3626,8 +3625,8 @@ bool NEP::GDAoscillates(int & flagOscillation)
   for (int k=0; k<testpoints-1; k++)
   {
     // action
-    double Ak = actionDescent.getReference(N-1-k).getLast();
-    double Akminus = actionDescent.getReference(N-1-k-1).getLast();
+    double Ak = actionDescent_stat.getReference(N-1-k).getLast();
+    double Akminus = actionDescent_stat.getReference(N-1-k-1).getLast();
     diffAct.add(Ak-Akminus);
 
 

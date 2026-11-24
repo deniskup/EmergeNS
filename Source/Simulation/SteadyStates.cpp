@@ -446,6 +446,9 @@ void SteadyStateslist::printOneSteadyState(SteadyState &sst)
 {
   ostringstream out;
   out.precision(5);
+  //out << "isStable : " << sst.isStable;
+  //out << "\tisBorder : " << sst.isBorder;
+  //out << "\tstate = ";
   out << fixed << "(";
   for (auto &c : sst.state)
     out << "[" << c.first->name << "]=" << c.second << ", ";

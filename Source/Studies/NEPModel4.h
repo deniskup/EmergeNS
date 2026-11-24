@@ -65,7 +65,7 @@ public:
 
   std::pair<int, int> arrangeSteadyStates(bool&);
 
-  void writeCustomIC(const bool);
+  bool writeCustomIC(const bool&);
 
   void launchOneGDA();
 
@@ -79,7 +79,7 @@ public:
 
   void loadPrecalculatedSST(const juce::String&);
 
-  bool passSteadyStatesToSimulation();
+  void passSteadyStatesToSimulation();
 
     
 private:
@@ -112,11 +112,13 @@ private:
   bool detectConvergence = false;
   int checkpoints = 1000;
   juce::String action_threshold = "1e-7";
+  juce::String stepDescentThreshold = "1e-5";
   std::string outputdir = "./gda";
   juce::String msolvePath = "";
   bool adaptiveStepDescent = false;
   bool usePrecalculatedSST = false;
   juce::String precalculatedSSTfile = "";
+  int initialConditionNEP = 0; // 0 : straightline | 3 : custom initial condition
 
   juce::Array<Model4SteadyState> steadyStates;
   

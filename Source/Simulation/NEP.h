@@ -241,7 +241,7 @@ private:
 
   void GDAerror(bool&);
 
-  void gdaFinish(const double&);
+  void gdaFinish(const double&, const double&);
 
   void GDAwriteDescentToFile();
   
@@ -271,6 +271,7 @@ private:
   double length_qcurve = 0.;
   juce::Array<double> g_times;
   double action;
+  double action_stat;
   double metric = 1.; // distance from hamilton's equation of motion
   juce::Array<StateVec> dAdq, dAdq_filt;
 
