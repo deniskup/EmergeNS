@@ -237,7 +237,7 @@ private:
 
   bool GDAhasConverged();
 
-  bool GDAoscillates(int&);
+  bool GDAoscillates(const int&, const int&);
 
   void GDAerror(bool&);
 
@@ -303,6 +303,10 @@ private:
   
   // normalization parameters
   //double timescale_factor = 1.;
+
+
+ 
+
 
   bool useCustomOutputFilename = false;
   std::string customOutputFilename;

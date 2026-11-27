@@ -8,6 +8,92 @@
 #include "Simulation.h"
 using namespace juce;
 
+
+
+
+struct LinearTrend
+{
+  double slope = 0.0;
+  double intercept = 0.0;
+};
+
+
+LinearTrend calculateLinearTrend(const juce::Array<double>& data, int start, int windowSize)
+{
+    LinearTrend result;
+
+    if (windowSize < 2 || start < 0 || start + windowSize > data.size())
+      return result;
+
+    double sumX = 0.0;
+    double sumY = 0.0;
+    double sumXY = 0.0;
+    double sumXX = 0.0;
+
+    for (int i = 0; i < windowSize; ++i)
+    {
+        const double x = static_cast<double>(i);
+        const double y = data.getUnchecked(start + i);
+
+        sumX += x;
+        sumY += y;
+        sumXY += x * y;
+        sumXX += x * x;
+    }
+
+    const double n = static_cast<double>(windowSize);
+    const double denominator = n * sumXX - sumX * sumX;
+
+    if (std::abs(denominator) < 1e-12)
+        return result;
+
+    result.slope = (n * sumXY - sumX * sumY) / denominator;
+    result.intercept = (sumY - result.slope * sumX) / n;
+
+    return result;
+}
+
+
+double calculateMedian(const juce::Array<double>& data)
+{
+  if (data.size() == 0)
+    return 0.0;
+
+  juce::Array<double> sorted_data(data);
+  sorted_data.sort();
+  int mid = sorted_data.size() / 2;
+  double med = sorted_data.getUnchecked(mid); // init with ODD case
+  if (sorted_data.size() % 2 == 0) // correct fo EVEN case
+  {
+    //cout << "EVEN -- sorted_subset size : " << sorted_subset.size() << "mid = " << mid << endl;
+    med = 0.5*(sorted_data.getUnchecked(mid-1) + sorted_data.getUnchecked(mid));
+  }
+  return med;
+}
+
+
+
+double calculateStdDev(const juce::Array<double>& signal)
+{
+  if (signal.size() == 0)
+    return 0.0;
+
+  double mean=0.;
+  for (int k=0; k<signal.size(); k++)
+    mean += signal.getUnchecked(k);
+  mean /=  static_cast<double>(signal.size());
+
+
+  double sum = 0.0;
+  for (const double& value : signal)
+  {
+    double v = value - mean;
+    sum += v * v;
+  }
+
+  return std::sqrt(sum / signal.size());
+}
+
 juce_ImplementSingleton(NEP);
 
 
@@ -2928,6 +3014,7 @@ void NEP::gradientDescentAscent()
   gdaNsteps = 0;
   bool hasReset = false;
   int flagOscillation = 0;
+  int nOscillates = 0;
   while (gdaNsteps < Niterations->intValue() && !threadShouldExit())
   {
     gdaNsteps++;
@@ -3395,23 +3482,38 @@ void NEP::gradientDescentAscent()
 
       // detect high frequency oscillations
       bool oscillates = false;
-      if (adaptiveStepDescent->boolValue())
-        oscillates = GDAoscillates(flagOscillation);
-
-      if (oscillates)
+      //int windowsize = nOscillates==0 ? 100 : 200;
+      int windowsize = 50;
+      int maxFlips = windowsize/10;
+      if (adaptiveStepDescent->boolValue() && 
+        actionDescent_stat.size()-1-flagOscillation >= windowsize)
       {
-        dtau->setValue(dtau->floatValue()*0.5);
-        String message = "Oscillation pattern detected in descent ascent";
-        message += " decreasing dtau to " + String(dtau->floatValue());
-        LOG(message);
+        flagOscillation = actionDescent_stat.size() - 1;
+        cout << "calling GDAoscillates() at flag " << flagOscillation << endl; 
+        oscillates = GDAoscillates(windowsize, maxFlips);
 
-        if (dtau->floatValue() < stepDescentThreshold->floatValue())
+        if (oscillates)
         {
-          LOG("dtau reached threshold. Stopping gradient descent/ascent.");
-          break;
-        }
-      }
+          nOscillates++;
+          cout << "Found " << nOscillates << " in a row." << endl;
+          if (nOscillates>=1)
+          {
+            dtau->setValue(dtau->floatValue()*0.5);
+            String message = "Oscillation pattern detected in descent ascent";
+            message += " decreasing dtau to " + String(dtau->floatValue());
+            LOG(message);
 
+            if (dtau->floatValue() < stepDescentThreshold->floatValue())
+            {
+              LOG("dtau reached threshold. Stopping gradient descent/ascent.");
+              break;
+            }
+          }
+        }
+        else
+          nOscillates = 0;
+      }
+      
       // message to async
       nepNotifier.addMessage(new NEPEvent(NEPEvent::NEWSTEP, this, gdaNsteps, action_stat, vecabsH));
       if (oscillates)
@@ -3601,78 +3703,123 @@ void NEP::GDAresetCurves()
   }
 
 
-bool NEP::GDAoscillates(int & flagOscillation)
+bool NEP::GDAoscillates(const int& windowsize=50, const int& maxFlips=10)
 {
   bool oscillates = false;
-  int testpoints = 20;
+  //int windowsize = 50;
 
-  if (actionDescent_stat.size()<testpoints)
-    return oscillates;
+   // parameters for oscillation detection
+  double stationnaryThreshold = 0.2;
+  //int maxFlips = 10;
+  double a = 0.5;
+  double maxAmp = d_action_threshold / 10.;
   
-  //cout << "GDAoscillates()" << endl;
-
-  if (actionDescent_stat.size()-1-flagOscillation < testpoints)
-    return oscillates;
-
-  int N = actionDescent_stat.size();
-  
-
-  juce::Array<double> diffAct;
-  juce::Array<double> diffH;
-
-
-  // get last iterations of descent/ascent
-  for (int k=0; k<testpoints-1; k++)
+  if (actionDescent_stat.size()<windowsize)
   {
-    // action
-    double Ak = actionDescent_stat.getReference(N-1-k).getLast();
-    double Akminus = actionDescent_stat.getReference(N-1-k-1).getLast();
-    diffAct.add(Ak-Akminus);
-
-
-    // hamiltonian
-    StateVec Hk = residuals_H_descent.getUnchecked(N-1-k);
-    StateVec Hkminus = residuals_H_descent.getUnchecked(N-1-k-1);
-
-    double maxHk = *std::max_element(Hk.begin(), Hk.end());
-    double minHk = *std::min_element(Hk.begin(), Hk.end());
-    maxHk = std::max(std::abs(maxHk), std::abs(minHk));
-    double maxHkminus = *std::max_element(Hkminus.begin(), Hkminus.end());
-    double minHkminus = *std::min_element(Hkminus.begin(), Hkminus.end());
-    maxHkminus = std::max(std::abs(maxHkminus), std::abs(minHkminus));
-
-    diffH.add(maxHk - maxHkminus);
+    return false;  
   }
 
 
-  // measure number of sign change flips in last action / H values
-  int nflips_action = 0;
-  int nflips_H = 0;
-  for (int k=0; k<diffAct.size()-1; k++)
+  
+  // all following bool will have to bet to true to decide for oscillations
+  bool isStationnary = false;
+  bool flipping = false;
+  bool largeFluctuations = false;
+
+  
+  // build action signal in last window
+  juce::Array<double> signal;
+  for (int k=actionDescent_stat.size()-windowsize; k<actionDescent_stat.size(); k++)
   {
-    if (diffAct.getUnchecked(k)*diffAct.getUnchecked(k+1)<0.)
-      nflips_action++;
-    if (diffH.getUnchecked(k)*diffH.getUnchecked(k+1)<0.)
-      nflips_H++;
+    signal.add(actionDescent_stat.getUnchecked(k).getLast());
   }
 
-  int maxFlips = 3;
-  bool b1 = nflips_action >= maxFlips;
-  bool b2 = nflips_H >= maxFlips;
 
-  if (b1 || b2)
-    oscillates = true;
+  ////////////////// STATIONNARY CONDITION /////////////////////
 
-  //cout << "Bool : " << b1 << "\t";
-  //cout << b2 << "\t";
-  //cout << " --> " << oscillates << endl;
+  //LinearTrend lt of last window ignal
+  LinearTrend lt = calculateLinearTrend(signal, 0, windowsize);
+  juce::Array<double> sorted_signal(signal);
 
-  if (oscillates)
-    flagOscillation = N-1;
+  // get corrected slope with respect to max amplitude of the signal
+  sorted_signal.sort();
+  double smin = sorted_signal.getFirst();
+  double smax = sorted_signal.getLast();
+  double corrected_slope = std::abs(lt.slope) * static_cast<double>(windowsize-1) / (smax-smin);
+
+  if (corrected_slope<stationnaryThreshold)
+    isStationnary = true;
+
+  //cout << lt.slope << "\t" << smax << "\t" << smin << endl;
+  cout << "corrected slope = " << corrected_slope << endl;
+
   
-  return oscillates;
+  //////////////// FLIPPING CONDITION /////////////////////
+
+  // Trending signal using linear fit result
+  juce::Array<double> trendSignal;
+  for (int k=0; k<windowsize;k++)
+  {
+    double kk = static_cast<double>(k);
+    double y = lt.slope * kk + lt.intercept;
+    trendSignal.add(y); 
+  }
+  // detrending
+  juce::Array<double> residuals;
+  for (int k=0; k<trendSignal.size(); k++)
+  {
+    residuals.add(signal.getUnchecked(k)-trendSignal.getUnchecked(k));
+  }
+
+  // median, standard deviations and number of flips of residuals
+  //juce::Array<double> medians;
+  //juce::Array<double> deltas;
+ // juce::Array<int> flips;
+
+  double sd = calculateStdDev(residuals);
+  double med = calculateMedian(residuals);
+
+  // count number of flips below median - delta and above median + delta
+  int nflips = 0;
+  int sign = 0; // current signal sign
+  double th = a * sd;
+  for (int k=0; k<windowsize; k++)
+  {
+    double diff_with_median = residuals.getUnchecked(k) - med;
+    if (std::abs(diff_with_median) > th) // signal is above threshold
+    {
+      if (diff_with_median<0 && sign>=0) // flip from high to low !
+      {
+        sign = -1;
+        nflips++;
+      }
+      if (diff_with_median>0 && sign<=0) // flip from low to high !
+      {
+        sign = 1;
+        nflips++;
+      }
+    }
+    else
+    {
+      sign = 0;
+    }
+  }
+
+  if (nflips > maxFlips)
+    flipping = true;
+
+  cout << "nFlips = " << nflips << endl;
+
+  ///////////// ABSOLUTE OSCILLATION AMPLITUDE CONDITION //////////////////
+  if (sd>maxAmp)
+    largeFluctuations = true;
+
+  cout << "results : " << isStationnary << "\t" << flipping << "\t" << largeFluctuations << endl << endl;
+
+  return (isStationnary && flipping && largeFluctuations);
 
 }
+
 
 
 void NEP::GDAwriteDescentToFile()
@@ -3814,156 +3961,209 @@ void NEP::GDAsaveLastIterationToFile()
 
 void NEP::debuggingFunction()
 {
-  simul->affectSATIds();
-  buildReactionNetworkSnapshot();
-  crn.timescale_factor = 1.;
-  nepsolver->setReactionNetwork(crn);
-  /*
-  StateVec q = {1.58916000, 1.03974000};
-  StateVec p = {0.01967720, 0.00082215};
-  StateVec u = {std::exp(0.01967720), std::exp(0.00082215)};
+  //simul->affectSATIds();
+  //buildReactionNetworkSnapshot();
+  //crn.timescale_factor = 1.;
+  //nepsolver->setReactionNetwork(crn);
+  
+  
+  ifstream f;
+  f.open("/home/tkosc/Documents/postdoc-lbbe/work/robustnessFitness/gradient-descent-ascent/model4_compo/oscillationStudy/action2.csv");
 
-// debug hamiltonian calculation in new variables
-
-//double Hp = nepsolver->evalHamiltonian(q, p);
-//double Hu = nepsolver->evalHamiltonian(q, u, true);
-
-StateVec dHdp = nepsolver->evalHamiltonianGradientWithP(q, p);
-StateVec uxdHdu = nepsolver->evalUtimesHamiltonianGradientWithU(q, u);
-StateVec dHdu = nepsolver->evalHamiltonianGradientWithU(q, u);
-
-juce::dsp::Matrix<double> hessp = nepsolver->evalHamiltonianHessianWithP(q, p);
-juce::dsp::Matrix<double> hessu = nepsolver->evalHamiltonianHessianWithU(q, u);
-
-
-cout << endl;
-cout << "dH/dp = ";
-for (auto& el : dHdp)
-  cout << el << " ";
-cout << endl << endl;
-
-cout << "u x dH'/du [1] = ";
-for (auto& el : uxdHdu)
-  cout << el << " ";
-cout << endl << endl;
-
-cout << "u x dH'/du [2] = ";
-for (int i=0; i<u.size(); i++)
-  cout << u.getUnchecked(i) * dHdu.getUnchecked(i) << " ";
-cout << endl << endl;
-
-cout << "hess_p = " << endl;
-for (int i=0; i<hessp.getNumRows(); i++)
-{
-  for (int j=0; j<hessp.getNumColumns(); j++)  
-    cout << hessp(i, j) << " ";
-  cout << endl;
-}
-cout << endl;
-
-cout << "hess_u = " << endl;
-for (int i=0; i<hessu.getNumRows(); i++)
-{
-  for (int j=0; j<hessu.getNumColumns(); j++)  
+  if (!f.is_open())
   {
-    //double ij = hessu(i, j)*u.getUnchecked(j)*u.getUnchecked(i) + (i==j ? dHdu.getUnchecked(i)*u.getUnchecked(i) : 0.);
-    double ij = hessu(i, j)*u.getUnchecked(j)*u.getUnchecked(i) + (i==j ? uxdHdu.getUnchecked(i) : 0.);
-    cout << ij << " ";
-  }
-  cout << endl;
-}
-cout << endl;
-*/
-
-
-  /*
-  StateVec qi = {0.5*(1.45199+1.4758), 0.5*(1.03513+1.03663)};
-  StateVec pi = {0.0231699, 0.00159923};
-  StateVec dq = {1.45199-1.4758, 1.03513-1.03663};
-  double dq_norm2 = norm2(dq);
-  StateVec v;
-  for (int i=0; i<dq.size(); i++)
-    v.add(dq.getUnchecked(i)/sqrt(dq_norm2));
-
-
-  double n = 100;
-  juce::Array<double> p1val; 
-  for (int i=0; i<n; i++)
-  {
-    double ii = (double) i;
-    p1val.add( 0.002 - (0.002-0.001)*ii/(n-1.) );
+    cout << "NOT OPEN" << endl;
+    return;
   }
 
-  juce::Array<double> H;
-  juce::Array<double> pv;
 
-  for (int i=0; i<n; i++)
+  // read first line 
+  std::string line;
+  std::getline(f,line);
+  std::stringstream          lineStream(line);
+  std::string                cell;
+
+  // read first line of csv file
+  int c=0;
+  int iit = -1; int iaction = -1;
+  while(std::getline(lineStream,cell, ','))
   {
-    StateVec p = {0.0231699, p1val.getUnchecked(i)};
-    double h = nepsolver->evalHamiltonian(qi, p);
-    H.add(std::abs(h));
-    double sp = scalarProduct(p, v);
-    pv.add(sp);
+    //result.push_back(cell);
+    //cout << cell << endl;
+    if (cell == "iteration")
+      iit = c;
+    if (cell == "action_stat")
+      iaction = c;
+    c++;
   }
 
-  cout << "p1 = [";
-  for (int i=0; i<p1val.size(); i++)  {
-    string comma = (i==p1val.size()-1 ? "]" : ", ");
-    cout << p1val.getUnchecked(i) << comma;
-  } 
-  cout << endl;
-
-  cout << "H = [";
-  for (int i=0; i<H.size(); i++)  {
-    string comma = (i==H.size()-1 ? "]" : ", ");
-    cout << H.getUnchecked(i) << comma;
-  } 
-  cout << endl;
-
-  cout << "p.v = [";
-  for (int i=0; i<pv.size(); i++)  {
-    string comma = (i==pv.size()-1 ? "]" : ", ");
-    cout << pv.getUnchecked(i) << comma;
-  } 
-  cout << endl;
-  */
-  
-  StateVec qi = {1.58889 ,  1.0429};
-  StateVec pi = {0.0196599 ,  0.00116952};
-  
-  pair<Trajectory, Trajectory> eom = integrateHamiltonEquations(qi, pi);
-  
-  std::system("mkdir -p ./hamilton-eq-of-motion");
-  
-  ofstream output;
-  output.open("./hamilton-eq-of-motion/hamilton-EoM_emergens.csv", ofstream::out | ofstream::trunc);
-  
-  output << "point,isForward,q_X1,q_X2,p_X1,p_X2" << endl;
-  
-  cout << "traj forward : " << eom.first.size() << endl;
-  cout << "traj backward : " << eom.second.size() << endl;
-  
-  // forward traj
-  for (int k=0; k<eom.first.size(); k++)
+  if (iit == -1 || iaction == -1)
   {
-    PhaseSpaceVec psv = eom.first.getUnchecked(k);
-    output << k << "," << true;
-    for (auto & el : psv)
-      output << "," << el;
-    output << endl;
+    LOGWARNING("One of the columns of input barrier/deltaGisStable/isBorder is not labeled correctly. Please check.");
+    return;
   }
-  
-  // backward traj
-  for (int k=0; k<eom.second.size(); k++)
+
+  // read rest of the file
+  juce::Array<double> iterations;
+  juce::Array<double> actions;
+  c=0;
+  //cout << "reste of the file" << endl;
+  while(std::getline(f,line))
   {
-    PhaseSpaceVec psv = eom.second.getUnchecked(k);
-    output << k << "," << false;
-    for (auto & el : psv)
-      output << "," << el;
-    output << endl;
+    //cout << line << endl;
+    lineStream.str(line);
+    lineStream.clear();
+    int c2 = 0;
+    double iteration, action;
+    // read line
+    while(std::getline(lineStream,cell, ','))
+    {
+      //result.push_back(cell);
+      //cout << c2 << endl;
+      if (c2 == iit)
+      {
+        iteration = std::atof(cell.c_str());
+        iterations.add(iteration);
+      }
+      else if (c2 == iaction)
+      {
+        action = std::atof(cell.c_str());
+        actions.add(action);
+      }
+      c2++;
+    } // end while to read current line
+
+    c++;
   }
-  
-  output.close();
+
+  cout << iterations.size() << "\t" << actions.size() << endl;
+
+
+  // linear regression of the signal
+  int windowsize = 25;
+  juce::Array<double> trendSignal;
+  juce::Array<double> residuals;
+  juce::Array<LinearTrend> lr;
+  for (int i=0; i<actions.size(); i+=windowsize)
+  {
+    //cout << "new LR regression starting from i = " << i << endl;
+    if (i+windowsize >= actions.size())
+      continue;
+
+    juce::Array<double> signal;
+    for (int k=i; k<windowsize+i; k++)
+    {
+      signal.add(actions.getUnchecked(k)); 
+    }
+
+    //LinearTrend lt = calculateLinearTrend(actions, i, windowsize);
+    LinearTrend lt = calculateLinearTrend(signal, 0, windowsize);
+
+    juce::Array<double> sorted_signal(signal);
+    sorted_signal.sort();
+    double smin = signal.getFirst();
+    double smax = signal.getLast();
+
+    // correct linear trend by signal amplitude
+    LinearTrend corr_lt = lt;
+    corr_lt.slope = std::abs(lt.slope) * static_cast<double>(windowsize-1) / (smax-smin);
+    lr.add(corr_lt);
+    //lr.add(lt);
+
+   // cout << "slope,corrected_slope = " << lt.slope << " , " << corr_lt.slope << endl;
+
+    for (int k=0; k<windowsize;k++)
+    {
+      double kk = static_cast<double>(k);
+      //double y = lt.slope * (kk + ii) + lt.intercept;
+      double y = lt.slope * kk + lt.intercept;
+      trendSignal.add(y); 
+    }
+  }
+
+  // residuals
+  for (int k=0; k<trendSignal.size(); k++)
+  {
+    residuals.add(actions.getUnchecked(k)-trendSignal.getUnchecked(k));
+  }
+
+  // median, standard deviations and number of flips of residuals
+  juce::Array<double> medians;
+  juce::Array<double> deltas;
+  juce::Array<int> flips;
+  for (int i=0; i<residuals.size(); i+=windowsize)
+  {
+    juce::Array<double> subset;
+    for (int j=i; j<i+windowsize; j++)
+    {
+      subset.add(residuals.getUnchecked(j));
+    }
+
+    double sd = calculateStdDev(subset);
+    double med = calculateMedian(subset);
+    medians.add(sd);
+    deltas.add(std::abs(med));
+
+    // count number of flips below median - delta and above median + delta
+    int n = 0;
+    int sign = 0; // current signal sign
+    double th = 1. * sd;
+    for (int j=i; j<i+windowsize; j++)
+    {
+      double diff_with_median = residuals.getUnchecked(j) - med;
+      if (std::abs(diff_with_median) > th) // signal is above threshold
+      {
+        if (diff_with_median<0 && sign>=0) // flip from high to low !
+        {
+          sign = -1;
+          n++;
+        }
+        if (diff_with_median>0 && sign<=0) // flip from low to high !
+        {
+          sign = 1;
+          n++;
+        }
+      }
+      else
+      {
+        sign = 0;
+      }
+    }
+    flips.add(n);
+  }
+
+  cout << medians.size() << " " << deltas.size() << " " << flips.size() << endl;
+
+
+  // number of flips around
+
+
+
+  // print linear regressions to file
+  ofstream fout;
+  fout.open("trend-signal.csv");
+  fout << "iteration,action,residual" << endl;
+  for (int k=0; k<trendSignal.size(); k++)
+  {
+    fout << iterations.getUnchecked(k) << "," << trendSignal.getUnchecked(k) << "," << residuals.getUnchecked(k) << endl;
+  }
+  fout.close();
+
+  ofstream fout2;
+  fout2.open("linear-regressions.csv");
+  fout2 << "iteration,slope,intercept,flips" << endl;
+  int it_step = iterations.getUnchecked(1) - iterations.getFirst();
+  for (int k=0; k<lr.size(); k++)
+  {
+    int k2 = k*windowsize;
+    int it = k*it_step*windowsize;
+    fout2 << it << "," << lr.getUnchecked(k).slope << "," << lr.getUnchecked(k).intercept << "," << flips.getUnchecked(k) << endl;
+  }
+  fout2.close();
+
+
+ 
+
   
   
 }
