@@ -171,6 +171,9 @@ public:
 
   bool useNoiseForStraightLineIC = true;
 
+  int gdaWindowSize = 50;
+  int gdaMaxFlips = 5;
+
   
 private:
     
@@ -237,7 +240,7 @@ private:
 
   bool GDAhasConverged();
 
-  bool GDAoscillates(const int&, const int&);
+  bool GDAoscillates();
 
   void GDAerror(bool&);
 

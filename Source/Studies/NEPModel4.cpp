@@ -240,6 +240,14 @@ void NEPModel4::setConfig(std::map<String, String> configs)
   {
     initialConditionNEP = std::atoi(val.toUTF8());
   }
+  else if (key == "windowSize")
+  {
+    windowsize = std::atoi(val.toUTF8());
+  }
+  else if (key == "maxFlips")
+  {
+    maxflips = std::atoi(val.toUTF8());
+  }
 }
 
   for (auto & b: barr)
@@ -249,6 +257,12 @@ void NEPModel4::setConfig(std::map<String, String> configs)
       initializationOK = false;
       LOGWARNING("Barriers values must be positive. Please check config file.");
     }
+  }
+
+  if (initialConditionNEP != 0)
+  {
+    LOG("Forcing straight line initial condition in NEPModel4 study.");
+    initialConditionNEP = 0;
   }
 
   
@@ -268,6 +282,8 @@ void NEPModel4::setConfig(std::map<String, String> configs)
     NEP::getInstance()->useNoiseForStraightLineIC = false;
     NEP::getInstance()->stepDescentThreshold->setValue(stepDescentThreshold);
     NEP::getInstance()->initialConditions->setValueAtIndex(initialConditionNEP);  
+    NEP::getInstance()->gdaWindowSize = windowsize;  
+    NEP::getInstance()->gdaMaxFlips = maxflips;  
   }
   
   Settings::getInstance()->pathToMSolve->setValue(msolvePath);
@@ -490,7 +506,6 @@ void NEPModel4::initdGBarrPairsFromCSV()
 
 void NEPModel4::startStudy()
 {
-  
   if (!initializationOK)
   {
     LOGWARNING("NEPModel4 study not started due to config file errors.");
@@ -703,7 +718,7 @@ void NEPModel4::proceedToNext_dGbarr()
 }
 
 
-std::pair<int, int> NEPModel4::arrangeSteadyStates(bool & canContinue)
+void NEPModel4::arrangeSteadyStates(SteadyStatesIndex& sstIndex)
 {
   // check bistability
   int nStable = 0;
@@ -714,7 +729,7 @@ std::pair<int, int> NEPModel4::arrangeSteadyStates(bool & canContinue)
       nStable ++;
   }
 
-   // find steady states dominated by A cycle and B cycle.
+   // find stable steady states dominated by A cycle and B cycle.
   int Adominates = -1;
   int Bdominates = -1;
 
@@ -722,8 +737,10 @@ std::pair<int, int> NEPModel4::arrangeSteadyStates(bool & canContinue)
 
    if (nStable != 2)
   {
-    canContinue = false;
-    return std::pair<int, int>(Adominates, Bdominates);
+    sstIndex.indexA = -1;
+    sstIndex.indexB = -1;
+    sstIndex.indexSaddle = -1;
+    return;
   }
 
   for (int i=0; i<simul->steadyStatesList->arraySteadyStates.size(); i++)
@@ -748,17 +765,78 @@ std::pair<int, int> NEPModel4::arrangeSteadyStates(bool & canContinue)
   }
 
   //cout << Adominates << "," << Bdominates << endl;
+  sstIndex.indexA = Adominates;
+  sstIndex.indexB = Bdominates;
 
+  // leave function if one of the two stable steady states is not found
   if (Adominates == -1 || Bdominates == -1)
   {
-    canContinue = false;
-    return std::pair<int, int>(Adominates, Bdominates);
+    return;
   }
-  
-  //cout << "A dominates = " << Adominates << endl;
-  //cout << "B dominates = " << Bdominates << endl;
 
-  return std::pair<int, int>(Adominates, Bdominates);
+  // calculate abundances A and B in SST where A dominates
+  double abundA_high = 0.; double abundB_low = 0.;
+  for (auto & se_abund : simul->steadyStatesList->arraySteadyStates.getUnchecked(Adominates).state)
+  {
+    if (se_abund.first->name=="B2" || se_abund.first->name=="B4" | se_abund.first->name=="B5")
+    {
+      abundB_low += se_abund.second;
+    }
+    if (se_abund.first->name=="A2" || se_abund.first->name=="A4" | se_abund.first->name=="A5")
+    {
+      abundA_high += se_abund.second;
+    }
+  }
+
+  // calculate abundances A and B in SST where B dominates
+  double abundA_low = 0.; double abundB_high = 0.;
+  for (auto & se_abund : simul->steadyStatesList->arraySteadyStates.getUnchecked(Bdominates).state)
+  {
+    if (se_abund.first->name=="A2" || se_abund.first->name=="A4" | se_abund.first->name=="A5")
+    {
+      abundA_low += se_abund.second;
+    }
+    if (se_abund.first->name=="B2" || se_abund.first->name=="B4" | se_abund.first->name=="B5")
+    {
+      abundB_high += se_abund.second;
+    }
+  }
+
+
+  // find unique saddle point located within rectangle 
+  // (Alow, Blow) , (Alow, Bhigh) , (Ahigh, Bhigh), (Ahigh, Blow)
+  juce::Array<int> i_saddle;
+  for (int i=0; i<simul->steadyStatesList->arraySteadyStates.size(); i++)
+  {
+    SteadyState sst = simul->steadyStatesList->arraySteadyStates.getUnchecked(i);
+    if (!sst.isStable && !sst.isBorder)
+    {
+      double a = 0.;
+      double b = 0.;
+      for (auto & se_abund : sst.state)
+      {
+        if (se_abund.first->name=="A2" || se_abund.first->name=="A4" | se_abund.first->name=="A5")
+          a += se_abund.second;
+        if (se_abund.first->name=="B2" || se_abund.first->name=="B4" | se_abund.first->name=="B5")
+          b += se_abund.second;
+      }
+      if (a >= abundA_low && a <= abundA_high && b >= abundB_low && b <= abundB_high)
+        i_saddle.add(i);
+    }
+  }
+
+  if (i_saddle.size() != 1)
+  {
+    return;
+  }
+  sstIndex.indexSaddle = i_saddle.getUnchecked(0);
+
+  
+  cout << "A dominates = " << Adominates << endl;
+  cout << "B dominates = " << Bdominates << endl;
+  cout << "Saddle = " << i_saddle.getUnchecked(0) << endl;
+
+  return;
   
 }
 
@@ -921,19 +999,18 @@ void NEPModel4::launchOneGDA()
   // set start SST and endSST of NEP according to results of steady state calculation
   // do not throw NEP if less than 4 stable steady states are found
   // set initial trajectory accordingly
-  bool canContinue = true;
-  pair<int, int> cycle_index = arrangeSteadyStates(canContinue);
+  SteadyStatesIndex sstIndex{-1, -1, -1};
+  arrangeSteadyStates(sstIndex);
   //cout << "arrange steady states OK ? " << canContinue << endl;
+  bool canContinue = sstIndex.indexA != -1 && sstIndex.indexB != -1 && sstIndex.indexSaddle != -1;
 
   // find a way to pass an outputfile name to NEP
   if (canContinue)
   {
-      int Acycle_index = cycle_index.first;
-      int Bcycle_index = cycle_index.second;
-
       int start, end;
-      start = fromA2B ? Acycle_index : Bcycle_index;
-      end = fromA2B ? Bcycle_index : Acycle_index;
+      start = fromA2B ? sstIndex.indexA : sstIndex.indexB;
+      end = sstIndex.indexSaddle;
+      //end = fromA2B ?  sstIndex.indexB : sstIndex.indexA;
       
       NEP::getInstance()->sst_stable->setValue(start);
       NEP::getInstance()->sst_stable2->setValue(end);
@@ -942,9 +1019,9 @@ void NEPModel4::launchOneGDA()
       cout << " --> " << end << endl;
 
       
-      // #HERE 
       // 1- write function customIC for model4
       // 2- if it throws exceptions (if needed) because of failure, move back to using straightline IC 
+      /*
       if (initialConditionNEP == 3)
       {
         NEP::getInstance()->initialConditions->setValueAtIndex(initialConditionNEP); // just make sure NEP instance sill has that value
@@ -954,6 +1031,7 @@ void NEPModel4::launchOneGDA()
           NEP::getInstance()->initialConditions->setValueAtIndex(0); // move back to using straight line
         }
       }
+      */
       
       // outputfile filename
       //outputfile = "./gda/simID-" + to_string(simID) + "_theta_" + to_string(current_theta) + "_kd_" + to_string(current_kd) + (low2high ? "_low-high" : "_high-low") + ".csv";

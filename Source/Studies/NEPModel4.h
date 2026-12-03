@@ -36,6 +36,13 @@ struct Model4SteadyState
   int simID = 0;
 };
 
+struct SteadyStatesIndex
+{
+  int indexA = -1;
+  int indexB = -1;
+  int indexSaddle = -1;
+};
+
 
 class NEPModel4 : public NEP::AsyncNEPListener,
                     public Simulation::AsyncSimListener
@@ -63,7 +70,7 @@ public:
 
   void proceedToNext_dGbarr();
 
-  std::pair<int, int> arrangeSteadyStates(bool&);
+  void arrangeSteadyStates(SteadyStatesIndex&);
 
   bool writeCustomIC(const bool&);
 
@@ -119,6 +126,8 @@ private:
   bool usePrecalculatedSST = false;
   juce::String precalculatedSSTfile = "";
   int initialConditionNEP = 0; // 0 : straightline | 3 : custom initial condition
+  int windowsize = 50;
+  int maxflips = 5;
 
   juce::Array<Model4SteadyState> steadyStates;
   

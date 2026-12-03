@@ -71,9 +71,7 @@ double calculateMedian(const juce::Array<double>& data)
   return med;
 }
 
-
-
-double calculateStdDev(const juce::Array<double>& signal)
+double calculateMean(const juce::Array<double>& signal)
 {
   if (signal.size() == 0)
     return 0.0;
@@ -83,7 +81,16 @@ double calculateStdDev(const juce::Array<double>& signal)
     mean += signal.getUnchecked(k);
   mean /=  static_cast<double>(signal.size());
 
+  return mean;
+}
 
+double calculateStdDev(const juce::Array<double>& signal)
+{
+  if (signal.size() == 0)
+    return 0.0;
+
+  double mean = calculateMean(signal);
+  
   double sum = 0.0;
   for (const double& value : signal)
   {
@@ -2904,7 +2911,8 @@ void NEP::gradientDescentAscent()
   // hardcode number of points to draw to monitor the descent/ascent
   int nIterMonitor = 100;
   //int checkPoint = std::round(Niterations->intValue() / nIterMonitor);
-  int checkPoint = std::round(Niterations->intValue() / GDAcheckpoints->intValue());
+  //int checkPoint = std::round(Niterations->intValue() / GDAcheckpoints->intValue());
+  int checkPoint = GDAcheckpoints->intValue();
   checkPoint = std::max(1, checkPoint);
   bool isCheck = false;
 
@@ -3469,33 +3477,28 @@ void NEP::gradientDescentAscent()
       }
       residuals_H_descent.add(vecH);
 
-      if (GDAdetectConvergence->boolValue())
-      {
-        bool converged = GDAhasConverged();
-        if (converged)
-        {
-          signalThreadShouldExit();
-          LOG("GDA has converged ! ");
-        }
-      }
 
-
-      // detect high frequency oscillations
       bool oscillates = false;
-      //int windowsize = nOscillates==0 ? 100 : 200;
-      int windowsize = 50;
-      int maxFlips = windowsize/10;
-      if (adaptiveStepDescent->boolValue() && 
-        actionDescent_stat.size()-1-flagOscillation >= windowsize)
+      //if (adaptiveStepDescent->boolValue() && actionDescent_stat.size()-1-flagOscillation >= windowsize)
+      if (adaptiveStepDescent->boolValue())
       {
-        flagOscillation = actionDescent_stat.size() - 1;
-        cout << "calling GDAoscillates() at flag " << flagOscillation << endl; 
-        oscillates = GDAoscillates(windowsize, maxFlips);
+        // detect high frequency oscillations around stationary value
+        //int windowsize = 50;
+        //int maxFlips = 8;
+        // work with tow different window sizes to detect oscillations
+        
+        //cout << actionDescent_stat.size() << " % " << gdaWindowSize << " = ";
+        //cout << actionDescent_stat.size()%gdaWindowSize << endl; 
+        if (actionDescent_stat.size()%gdaWindowSize == 0)
+          oscillates = GDAoscillates();
+            //oscillates = GDAoscillates(windowsize, maxFlips);        
+
+        //oscillates = GDAoscillates(windowsize, maxFlips);
 
         if (oscillates)
         {
           nOscillates++;
-          cout << "Found " << nOscillates << " in a row." << endl;
+          //cout << "Found " << nOscillates << " in a row." << endl;
           if (nOscillates>=1)
           {
             dtau->setValue(dtau->floatValue()*0.5);
@@ -3512,6 +3515,15 @@ void NEP::gradientDescentAscent()
         }
         else
           nOscillates = 0;
+      }
+
+      if (GDAdetectConvergence->boolValue() && actionDescent_stat.size()%gdaWindowSize == 0)
+      {
+        if (GDAhasConverged())
+        {
+          signalThreadShouldExit();
+          LOG("GDA has converged ! ");
+        }
       }
       
       // message to async
@@ -3651,7 +3663,7 @@ void NEP::GDAresetCurves()
  
 }
 
-
+/*
   bool NEP::GDAhasConverged()
   {
     //cout << "NEP::GDAhasConverged()" << endl;
@@ -3701,23 +3713,67 @@ void NEP::GDAresetCurves()
     return converged;
     
   }
+*/
+
+bool NEP::GDAhasConverged()
+{
+    //cout << "NEP::GDAhasConverged()" << endl;
+    int N = gdaWindowSize;
+    if (actionDescent.size()<gdaWindowSize)
+      return false;
+    
+    // retrieve last valuess of actions
+    juce::Array<double> lastActions;
+    for (int i=actionDescent.size()-gdaWindowSize; i<actionDescent.size(); i++)
+    {
+      lastActions.add(actionDescent.getReference(i).getLast());
+    }
+
+    // differences
+    juce::Array<double> diffActions;
+    for (int i=0; i<lastActions.size()-1; i++)
+    {
+      diffActions.add(lastActions.getUnchecked(i)-lastActions.getUnchecked(i+1));
+    }
+
+    // linear trend of the signal
+    LinearTrend lt = calculateLinearTrend(lastActions, 0, gdaWindowSize);
 
 
-bool NEP::GDAoscillates(const int& windowsize=50, const int& maxFlips=10)
+    // calculate absolute variation of action according to this linear trend in the last Actions values
+    // this variation
+    double n = static_cast<double>(lastActions.size());
+    //double cp = static_cast<double>(GDAcheckpoints->intValue());
+    double linvar = std::abs(lt.slope * n);
+    bool b1 = linvar < d_action_threshold;
+
+    // min and max of action values in the last window
+    juce::Array<double> sortedActions(lastActions);
+    sortedActions.sort();
+    double minAction = sortedActions.getFirst();
+    double maxAction = sortedActions.getLast();
+    bool b2 = (maxAction - minAction) < d_action_threshold;
+
+    return (b1 & b2);    
+  }
+
+
+bool NEP::GDAoscillates()
 {
   bool oscillates = false;
-  //int windowsize = 50;
 
    // parameters for oscillation detection
   double stationnaryThreshold = 0.2;
   //int maxFlips = 10;
-  double a = 0.5;
+  double a = 0.1;
   double maxAmp = d_action_threshold / 10.;
   
-  if (actionDescent_stat.size()<windowsize)
+  if (actionDescent_stat.size()<gdaWindowSize)
   {
     return false;  
   }
+
+  //cout << "GDAoscillates() : windowsize = " << gdaWindowSize << endl;
 
 
   
@@ -3729,7 +3785,7 @@ bool NEP::GDAoscillates(const int& windowsize=50, const int& maxFlips=10)
   
   // build action signal in last window
   juce::Array<double> signal;
-  for (int k=actionDescent_stat.size()-windowsize; k<actionDescent_stat.size(); k++)
+  for (int k=actionDescent_stat.size()-gdaWindowSize; k<actionDescent_stat.size(); k++)
   {
     signal.add(actionDescent_stat.getUnchecked(k).getLast());
   }
@@ -3738,27 +3794,27 @@ bool NEP::GDAoscillates(const int& windowsize=50, const int& maxFlips=10)
   ////////////////// STATIONNARY CONDITION /////////////////////
 
   //LinearTrend lt of last window ignal
-  LinearTrend lt = calculateLinearTrend(signal, 0, windowsize);
+  LinearTrend lt = calculateLinearTrend(signal, 0, gdaWindowSize);
   juce::Array<double> sorted_signal(signal);
 
   // get corrected slope with respect to max amplitude of the signal
   sorted_signal.sort();
   double smin = sorted_signal.getFirst();
   double smax = sorted_signal.getLast();
-  double corrected_slope = std::abs(lt.slope) * static_cast<double>(windowsize-1) / (smax-smin);
+  double corrected_slope = std::abs(lt.slope) * static_cast<double>(gdaWindowSize-1) / (smax-smin);
 
   if (corrected_slope<stationnaryThreshold)
     isStationnary = true;
 
   //cout << lt.slope << "\t" << smax << "\t" << smin << endl;
-  cout << "corrected slope = " << corrected_slope << endl;
+  //cout << "corrected slope = " << corrected_slope << endl;
 
   
   //////////////// FLIPPING CONDITION /////////////////////
 
   // Trending signal using linear fit result
   juce::Array<double> trendSignal;
-  for (int k=0; k<windowsize;k++)
+  for (int k=0; k<gdaWindowSize;k++)
   {
     double kk = static_cast<double>(k);
     double y = lt.slope * kk + lt.intercept;
@@ -3783,7 +3839,7 @@ bool NEP::GDAoscillates(const int& windowsize=50, const int& maxFlips=10)
   int nflips = 0;
   int sign = 0; // current signal sign
   double th = a * sd;
-  for (int k=0; k<windowsize; k++)
+  for (int k=0; k<gdaWindowSize; k++)
   {
     double diff_with_median = residuals.getUnchecked(k) - med;
     if (std::abs(diff_with_median) > th) // signal is above threshold
@@ -3805,16 +3861,16 @@ bool NEP::GDAoscillates(const int& windowsize=50, const int& maxFlips=10)
     }
   }
 
-  if (nflips > maxFlips)
+  if (nflips > gdaMaxFlips)
     flipping = true;
 
-  cout << "nFlips = " << nflips << endl;
+ // cout << "nFlips = " << nflips << endl;
 
   ///////////// ABSOLUTE OSCILLATION AMPLITUDE CONDITION //////////////////
   if (sd>maxAmp)
     largeFluctuations = true;
 
-  cout << "results : " << isStationnary << "\t" << flipping << "\t" << largeFluctuations << endl << endl;
+  //cout << "results : " << isStationnary << "\t" << flipping << "\t" << largeFluctuations << endl << endl;
 
   return (isStationnary && flipping && largeFluctuations);
 
@@ -3968,7 +4024,7 @@ void NEP::debuggingFunction()
   
   
   ifstream f;
-  f.open("/home/tkosc/Documents/postdoc-lbbe/work/robustnessFitness/gradient-descent-ascent/model4_compo/oscillationStudy/action2.csv");
+  f.open("/home/tkosc/Documents/postdoc-lbbe/work/robustnessFitness/gradient-descent-ascent/model4_compo/oscillationStudy/action_CN.csv");
 
   if (!f.is_open())
   {
@@ -4036,11 +4092,11 @@ void NEP::debuggingFunction()
     c++;
   }
 
-  cout << iterations.size() << "\t" << actions.size() << endl;
+  //cout << iterations.size() << "\t" << actions.size() << endl;
 
 
   // linear regression of the signal
-  int windowsize = 25;
+  int windowsize = 400;
   juce::Array<double> trendSignal;
   juce::Array<double> residuals;
   juce::Array<LinearTrend> lr;
@@ -4132,11 +4188,37 @@ void NEP::debuggingFunction()
     flips.add(n);
   }
 
-  cout << medians.size() << " " << deltas.size() << " " << flips.size() << endl;
+  //cout << medians.size() << " " << deltas.size() << " " << flips.size() << endl;
 
 
-  // number of flips around
 
+  // auto-correlation
+  int tau0 = 1;
+  juce::Array<double> taus;
+  juce::Array<double> correlations;
+  double factor = 50;
+  for (int k=1; k<=1000; k++)
+  {
+    //tau = static_cast<double>(k) * tau;
+    int tau = k * tau0;
+    //int itai = std::round(tau);
+    //cout << "tau = " << tau << endl;
+    double ek = 0.;
+    double ektau = 0.;
+    double cross = 0.;
+    for (int k=trendSignal.size()-1; k>=tau; k--)
+    {
+      cross += trendSignal.getUnchecked(k-tau) * trendSignal.getUnchecked(k);
+      ek += trendSignal.getUnchecked(k)*trendSignal.getUnchecked(k);
+      ektau += trendSignal.getUnchecked(k-tau)*trendSignal.getUnchecked(k-tau);
+    }
+    double deno = std::sqrt(ek*ektau);
+    const double correlation = (deno > 1e-15) ? cross / deno : 0.0;
+
+    taus.add(tau*factor);
+    correlations.add(correlation);
+
+  }
 
 
   // print linear regressions to file
@@ -4161,7 +4243,15 @@ void NEP::debuggingFunction()
   }
   fout2.close();
 
-
+  ofstream fout3;
+  fout3.open("auto-correlations.csv");
+  fout3 << "tau,correlation" << endl;
+  // auto-correlation print to file
+  for (int k=0; k<correlations.size(); k++)
+  { 
+    fout3 << taus.getUnchecked(k) << "," << correlations.getUnchecked(k) << endl;
+  }
+  fout3.close();
  
 
   
