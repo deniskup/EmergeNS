@@ -95,6 +95,7 @@ private:
   juce::Array<SchloglSteadyState> stableSteadyStates;
   juce::Array<SchloglSteadyState> saddleSteadyStates;
   bool adaptiveStepDescent = false;
+  int windowsize = 20;
 
   juce::CriticalSection lock;
 

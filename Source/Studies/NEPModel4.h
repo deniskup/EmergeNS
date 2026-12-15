@@ -17,8 +17,9 @@
 
 struct ThermoKinPair
 {
-  double deltaG;
-  double barr;
+  double deltaG = 0.;
+  double barr = 1.5;
+  double kd = 0.;
 };
 
 struct CycleFreeEnergies
@@ -33,6 +34,7 @@ struct Model4SteadyState
   SteadyState steadyState;
   double barr = 0.;
   double deltaG = 0.;
+  double kd = 0.;
   int simID = 0;
 };
 
@@ -41,6 +43,13 @@ struct SteadyStatesIndex
   int indexA = -1;
   int indexB = -1;
   int indexSaddle = -1;
+};
+
+struct SteadyStatesIndex2PATCH
+{
+  int indexA = -1;
+  int indexB = -1;
+  juce::Array<int> indexSaddle;
 };
 
 
@@ -102,6 +111,7 @@ private:
   {
     STEADYSTATES,
     NEP1PATCH,
+    NEP2PATCH,
     NONE
   };
 
@@ -111,6 +121,7 @@ private:
 
   juce::Array<double> deltaG;
   juce::Array<double> barr;
+  juce::Array<double> kd;
   juce::Array<ThermoKinPair> dGbarrpairs;
   int nIterations = 10;
   int nPoints = 10;
@@ -128,6 +139,7 @@ private:
   int initialConditionNEP = 0; // 0 : straightline | 3 : custom initial condition
   int windowsize = 50;
   int maxflips = 5;
+  bool lightSaving = false;
 
   juce::Array<Model4SteadyState> steadyStates;
   
@@ -137,6 +149,7 @@ private:
   // variables related to real time state of the study
   double current_dg;
   double current_barr;
+  double current_kd;
   int simID = 0;
   bool fromA2B = true; // NEP from A-A to B-B or reverse
   bool nepHasError = false;
@@ -170,8 +183,9 @@ private:
   {
     double deltaG;
     double barr;
+    double kd;
     bool operator==(const Parameters& other) const {
-        return deltaG == other.deltaG && barr == other.barr;
+        return deltaG == other.deltaG && barr == other.barr && kd == other.kd;
     }
   };
   struct ParametersHash 
@@ -179,8 +193,9 @@ private:
     std::size_t operator()(const Parameters& p) const {
         std::size_t h1 = std::hash<double>{}(p.deltaG);
         std::size_t h2 = std::hash<double>{}(p.barr);
+        std::size_t h3 = std::hash<double>{}(p.kd);
 
-        return h1 ^ (h2 << 1);
+        return h1 ^ (h2 << 1) ^ (h3 << 2);
     }
   };
   juce::Array<Bin> bins_dg_barr;

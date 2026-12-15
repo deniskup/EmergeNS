@@ -240,6 +240,7 @@ void NEPSchlogl::setConfig(std::map<String, String> configs)
   NEP::getInstance()->GDAcheckpoints->setValue(checkpoints);
   NEP::getInstance()->adaptiveStepDescent->setValue(adaptiveStepDescent);
   NEP::getInstance()->action_threshold->setValue(action_threshold); 
+  NEP::getInstance()->gdaWindowSize = windowsize; 
   Settings::getInstance()->pathToMSolve->setValue(msolvePath);
 
   if (!initializationOK)
@@ -656,16 +657,19 @@ void NEPSchlogl::launchOneGDA()
   // set start SST and endSST of NEP according to results of steady state calculation
   // set initial trajectory accordingly
   //bool canContinue = arrangeSteadyStates();
+  cout << "Launche ONE GDA" << endl;
 
   if (low2high)
     steadyStateStatus = arrangeSteadyStates();
   
-  bool manualSkipping = false;
+ // bool manualSkipping = false;
+  /*
   if (steadyStateStatus == 1)
   {
     steadyStateStatus = -1;
     manualSkipping = true;
   }
+  */
 
   // find a way to pass an outputfile name to NEP
   if (steadyStateStatus == 1) // bistable
@@ -721,16 +725,16 @@ void NEPSchlogl::launchOneGDA()
   }
   else
   {
-    if (manualSkipping)
-    {
-      logerrorfile << "Manually skipping case for theta = " << current_theta << ", kd = " << current_kd << endl;
-    }
-    else
-    {
+   // if (manualSkipping)
+    //{
+   //   logerrorfile << "Manually skipping case for theta = " << current_theta << ", kd = " << current_kd << endl;
+    //}
+    //else
+   // {
       logerrorfile << "Steady states issue for theta = " << current_theta << ", kd = " << current_kd;
       logerrorfile << ". Trimmed stable steady states = " << stableSteadyStates.size() << ", ";
       logerrorfile << "trimmed saddle steady states = " << saddleSteadyStates.size() << endl;
-    }
+   // }
     
 
     saveToMetadata();

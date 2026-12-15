@@ -40,11 +40,12 @@ juce::Array<double> NEPModel4::string2array(juce::String str)
     {
       keys.add(atof(s.toUTF8()));
     }
-    if (keys.size() != 3)
+    if (keys.size() < 3)
     {
-      throw std::runtime_error("Array must have exactly 3 elements.");
+      throw std::runtime_error("Array must must be formatted correctly, in the form 'xlow;xhigh;npoints[;log]'.");
     }
 
+    // read low and high values
     double low = keys[0];
     double high = keys[1];
     int n = static_cast<int>(keys[2]);
@@ -53,11 +54,22 @@ juce::Array<double> NEPModel4::string2array(juce::String str)
       throw std::runtime_error("Number of points must be at least 2.");
     }
 
+    // log scale ?
+    bool uselogScale = false;
+    if (strarr.size() == 4)
+    {
+      uselogScale = (strarr[3] == "log") || (strarr[3] == "Log") || (strarr[3] == "LOG");
+    }
+
     
     for (int i=0; i<n; i++)
     {
       double ii = static_cast<double>(i);
-      double val = low + ii * (high - low) / (n - 1);
+      double val;
+      if (uselogScale)
+        val = low * std::pow(10.0, ii*(std::log10(high)-std::log10(low) ) / (n-1) );
+      else
+        val = low + ii * (high - low) / (n - 1);
       output.add(val);
    }
   }
@@ -73,7 +85,6 @@ juce::Array<double> NEPModel4::string2array(juce::String str)
 
   return output;
 }
-
 
 
 
@@ -115,6 +126,8 @@ void NEPModel4::setConfig(std::map<String, String> configs)
       studytype = STEADYSTATES; 
     else if (val == "NEP1PATCH")
       studytype = NEP1PATCH;
+    else if (val == "NEP2PATCH")
+      studytype = NEP2PATCH;
   }
   else if (key == "points")
   {
@@ -131,6 +144,10 @@ void NEPModel4::setConfig(std::map<String, String> configs)
   else if (key == "deltaG")
   {
     deltaG = string2array(val);
+  }
+  else if (key == "kd")
+  {
+    kd = string2array(val);
   }
   else if (key == "detectConvergence")
   {
@@ -248,6 +265,10 @@ void NEPModel4::setConfig(std::map<String, String> configs)
   {
     maxflips = std::atoi(val.toUTF8());
   }
+  else if (key == "maxFlips")
+  {
+    maxflips = std::atoi(val.toUTF8());
+  }
 }
 
   for (auto & b: barr)
@@ -267,7 +288,7 @@ void NEPModel4::setConfig(std::map<String, String> configs)
 
   
   // set some basic NEP configs
-  if (studytype == NEP1PATCH)
+  if (studytype == NEP1PATCH || studytype == NEP2PATCH)
   {
     NEP::getInstance()->Niterations->setValue(nIterations);
     NEP::getInstance()->nPointsUI->setValue(nPoints);
@@ -295,6 +316,11 @@ void NEPModel4::setConfig(std::map<String, String> configs)
   if (!initializationOK)
     LOGWARNING("Error in NEPModel4 config file. Please check parameters.");
 
+  // expect kd to have at least one value for EmergeNS to work properly
+  if (kd.size()==0)
+  {
+    kd.add(0.);
+  }
 
 
   // create pairs of [barrier, deltaG]
@@ -307,10 +333,14 @@ void NEPModel4::setConfig(std::map<String, String> configs)
       {
         for (auto & b : barr)
         {
-          ThermoKinPair p;
-          p.deltaG = dg;
-          p.barr = b;
-          dGbarrpairs.add(p);
+          for (auto & k : kd)
+          {
+            ThermoKinPair p;
+            p.deltaG = dg;
+            p.barr = b;
+            p.kd = k;
+            dGbarrpairs.add(p);
+          }
         }
       }
     }
@@ -320,7 +350,7 @@ void NEPModel4::setConfig(std::map<String, String> configs)
     }
   }
   
-
+  // init some internal parameters
   simID = 0;
   fromA2B = true;
   nepHasError = false;
@@ -346,7 +376,7 @@ void NEPModel4::setConfig(std::map<String, String> configs)
     }
   }
 
-  // set matrix cycle
+  // set core matrix cycle
   cycleMatrix.resize(3,3);
   cycleMatrix(0,0) = -1.;
   cycleMatrix(0,1) = 0.;
@@ -358,8 +388,10 @@ void NEPModel4::setConfig(std::map<String, String> configs)
   cycleMatrix(2,1) = -1.;
   cycleMatrix(2,2) = 0.;
 
+  // output steady states results
   steadyStates.clear();
 
+  // meta data and log file
   metadatafile  = outputdir + "/metadata.csv";
   logfilename  = outputdir + "/log-error.txt";
 
@@ -371,11 +403,11 @@ void NEPModel4::setConfig(std::map<String, String> configs)
 
    // sanity check
   for (auto &p : dGbarrpairs)
- {
-    cout << "dG = " << p.deltaG << ". barrier = " << p.barr << endl;
- }
+  {
+    cout << "dG = " << p.deltaG << ". barrier = " << p.barr << ". kd = " << p.kd << endl;
+  }
 
-// initializationOK = false;
+ //initializationOK = false;
 
 }
 
@@ -395,8 +427,10 @@ void NEPModel4::initdGBarrPairsFromCSV()
 
   // index of barrier, 0 or 1
   int ibarr = -1;
+  int ideltaG = -1;
+  int ikd = -1;
 
-  // read first line and 'spot which column is barrier and which is deltaG
+  // read first line and 'spot which column is barrier, which is deltaG and which is kd
   std::string line;
   std::getline(f,line);
   //cout << "first line :\n" << line << endl;
@@ -410,24 +444,31 @@ void NEPModel4::initdGBarrPairsFromCSV()
     //cout << cell << endl;
     if (cell == "barrier")
       ibarr = c;
+    else if (cell == "deltaG")
+      ideltaG = c;
+    else if (cell == "kd")
+      ikd = c;
     c++;
   }
 
-  if (c != 2)
+  if (c != 2 && c != 3)
   {
-    LOGWARNING("More than two columns in barrier-deltaG input csv file. Please check.");
+    LOGWARNING("Input csv files with deltaG, varrier and kd must contain 2 or 3 columns. Please check.");
     initializationOK = false;
     return;
   }
   if (ibarr == -1)
   {
-    LOGWARNING("One of the columns of input barrier-deltaG file must be labeled 'barrier'. Please check.");
+    LOGWARNING("No column labeled 'barrier'. Please check.");
     initializationOK = false;
     return;
   }
-
-  // idelta G value
-  int ideltaG = (ibarr == 0) ? 1 : 0;
+  if (ideltaG == -1)
+  {
+    LOGWARNING("No column labeled 'deltaG'. Please check.");
+    initializationOK = false;
+    return;
+  }
 
   // read rest of the file
   c = 0;
@@ -477,6 +518,21 @@ void NEPModel4::initdGBarrPairsFromCSV()
         }
         pair.deltaG = val;
       }
+       else if (c2 == ikd)
+      {
+        double val;
+        try
+        {
+          val = std::atof(cell.c_str());
+        }
+        catch (const std::exception&)
+        {
+          LOGWARNING("Input csv file error float format at line " + String(c+2));
+          initializationOK = false;
+          break;
+        }
+        pair.kd = val;
+      }
       else
       {
         LOGWARNING("Input csv file error float format at line " + String(c+2));
@@ -519,11 +575,11 @@ void NEPModel4::startStudy()
 
   if (studytype == STEADYSTATES)
   {
-    ofs_metadata << "simID,deltaG,barr" << endl;
+    ofs_metadata << "simID,deltaG,barr,kd" << endl;
   }
   else
   {
-    ofs_metadata << "simID,deltaG,barr,fromA2B,filename,steadyStatesOK,nepOK" << endl;
+    ofs_metadata << "simID,deltaG,barr,kd,fromA2B,filename,steadyStatesOK,nepOK" << endl;
   }
   //ofs_metadata.close();
   //logerrorfile.close();
@@ -585,19 +641,18 @@ bool NEPModel4::update_dGbarr()
   // assign free energies to entities
   for (auto & se : simul->entities)
   {
-    if (se->name == "B2" || se->name == "AB2")
+    if (se->name == "B2" || se->name == "AB2" || se->name == "B'2" || se->name == "A'B'2")
     {
       //se->freeEnergy = fE.e2;
       se->entity->freeEnergy->setValue(fE.e2);
-      //cout << "updating " << se->name << " : " << fE.e2 <<  endl;
     }
-    else if (se->name == "B4")
+    else if (se->name == "B4" || se->name == "B'4")
     {
       se->entity->freeEnergy->setValue(fE.e4);
       //se->freeEnergy = fE.e4;
       //cout << "updating " << se->name << " : " << fE.e4 <<  endl;
     }
-    else if (se->name == "B5")
+    else if (se->name == "B5" || se->name == "B'5")
     {
       se->entity->freeEnergy->setValue(fE.e5);
       //se->freeEnergy = fE.e5;
@@ -605,14 +660,14 @@ bool NEPModel4::update_dGbarr()
     }
   }
 
-  // set reaction barriers of cycle B
+  // set reaction barriers of cycle B and diffusion reactions
   for (auto & sr : simul->reactions)
   {
     bool ok = false;
     // look for B entities in reactants
     for (auto & se : sr->reactants)
     {
-      if (se->name == "B5" || se->name == "B4")
+      if (se->name == "B5" || se->name == "B4" || se->name == "B'5" || se->name == "B'4")
       {
         ok = true;
         break;
@@ -621,7 +676,7 @@ bool NEPModel4::update_dGbarr()
     // same for products
     for (auto & se : sr->products)
     {
-      if (se->name == "B5" || se->name == "B4")
+      if (se->name == "B5" || se->name == "B4" || se->name == "B'5" || se->name == "B'4")
       {
         ok = true;
         break;
@@ -629,11 +684,19 @@ bool NEPModel4::update_dGbarr()
     }
     if (ok)
       sr->reaction->energy->setValue(firstpair.barr);
+
+    if (sr->reactants.size() == 1 && sr->products.size() == 1) // diffusion reaction
+    {
+      double barrier = -1.* std::log(firstpair.kd); // convert diffusion constant to barrier
+      sr->energy = barrier;
+      sr->reaction->energy->setValue(barrier);
+    }
   
       //sr->energy = firstpair.barr;
   }
   current_dg = firstpair.deltaG;
   current_barr = firstpair.barr;
+  current_kd = firstpair.kd;
 
   return true;
   
@@ -678,7 +741,7 @@ void NEPModel4::proceedToNext_dGbarr()
     else  
       return;
   }
-  else if (studytype == NEP1PATCH)
+  else if (studytype == NEP1PATCH || studytype == NEP2PATCH)
   {
     if (fromA2B)
     {
@@ -1004,7 +1067,6 @@ void NEPModel4::launchOneGDA()
   //cout << "arrange steady states OK ? " << canContinue << endl;
   bool canContinue = sstIndex.indexA != -1 && sstIndex.indexB != -1 && sstIndex.indexSaddle != -1;
 
-  // find a way to pass an outputfile name to NEP
   if (canContinue)
   {
       int start, end;
@@ -1075,6 +1137,7 @@ void NEPModel4::retrieveSteadyStates()
       m4sst.steadyState = copySST;
       m4sst.barr = current_barr;
       m4sst.deltaG = current_dg;
+      m4sst.kd = current_kd;
       m4sst.simID = simID;
       steadyStates.add(m4sst);
    // }
@@ -1093,11 +1156,11 @@ void NEPModel4::saveToMetadata(const bool & steadyStateOK)
 
   if (studytype == STEADYSTATES)
   {
-    ofs_metadata << simID << "," << current_dg << "," << current_barr << endl;
+    ofs_metadata << simID << "," << current_dg << "," << current_barr << "," << current_kd << endl;
   }
   else
   {
-    ofs_metadata << simID << "," << current_dg << "," << current_barr << "," << fromA2B;
+    ofs_metadata << simID << "," << current_dg << "," << current_barr << "," << current_kd << "," << fromA2B;
     ofs_metadata << "," << outputfile << "," << steadyStateOK << "," << !nepHasError << endl;
   }
   
@@ -1113,7 +1176,7 @@ void NEPModel4::saveSteadyStatesToFile()
   out.open(outputfile, ios::trunc | ios::out);
 
   // 1st line
-  out << "simID,deltaG,barrier,isStable,isBorder";
+  out << "simID,deltaG,barrier,kd,isStable,isBorder";
   for (auto & se : simul->entities)
   {
     out << "," << se->name;
@@ -1123,7 +1186,7 @@ void NEPModel4::saveSteadyStatesToFile()
 
   for (auto & m4sst : steadyStates)
   {
-    out << m4sst.simID << "," << m4sst.deltaG << "," << m4sst.barr << "," << m4sst.steadyState.isStable << "," << m4sst.steadyState.isBorder;
+    out << m4sst.simID << "," << m4sst.deltaG << "," << m4sst.barr << "," << m4sst.kd << "," << m4sst.steadyState.isStable << "," << m4sst.steadyState.isBorder;
     for (auto & p : m4sst.steadyState.state)
       out << "," << p.second;
     out << std::endl;
@@ -1163,7 +1226,11 @@ void NEPModel4::loadPrecalculatedSST(const juce::String & filename)
   // read first line of csv file
   juce::Array<juce::String> entityNames;
   int c=0;
-  int ibarr, ideltaG, istable, iborder = -1;
+  int ibarr = -1;
+  int ideltaG = -1;
+  int ikd = -1;
+  int istable = -1;
+  int iborder = -1;
   while(std::getline(lineStream,cell, ','))
   {
     //result.push_back(cell);
@@ -1172,11 +1239,13 @@ void NEPModel4::loadPrecalculatedSST(const juce::String & filename)
       ibarr = c;
     if (cell == "deltaG")
       ideltaG = c;
+    if (cell == "kd")
+      ikd = c;
     if (cell == "isStable")
       istable = c;
     if (cell == "isBorder")
       iborder = c;
-    if (cell != "simID" && cell != "barrier" && cell != "deltaG" && cell != "isStable" && cell != "isBorder")
+    if (cell != "simID" && cell != "barrier" && cell != "deltaG" && cell != "isStable" && cell != "isBorder" && cell != "kd")
       entityNames.add(String(cell));
     c++;
   }
@@ -1214,6 +1283,7 @@ void NEPModel4::loadPrecalculatedSST(const juce::String & filename)
     lineStream.clear();
     int c2 = 0;
     double dg, barr;
+    double kd = 0.; // default value, in case it would be missing in the file
     bool isStable, isBorder;
     std::vector<double> abundances;
     // read line
@@ -1228,6 +1298,10 @@ void NEPModel4::loadPrecalculatedSST(const juce::String & filename)
       else if (c2 == ideltaG)
       {
         dg = std::atof(cell.c_str());
+      }
+      else if (c2 == ikd)
+      {
+        kd = std::atof(cell.c_str());
       }
       else if (c2 == istable)
       {
@@ -1248,7 +1322,7 @@ void NEPModel4::loadPrecalculatedSST(const juce::String & filename)
     } // end while to read current line
 
     // create parameter pair
-    Parameters p{dg, barr};
+    Parameters p{dg, barr, kd};
 
     // to check whether this pair has been encountered already
     auto it = bin_index_map.find(p);
@@ -1270,7 +1344,7 @@ void NEPModel4::loadPrecalculatedSST(const juce::String & filename)
     // get the corresponding bin
     //Bin bin = bins_dg_barr[index];
 
-    // build seatdy states in the EmergeNS form
+    // build seatdy states in the EmergeNS format
     SteadyState sst;
     sst.isStable = isStable;
     sst.isBorder = isBorder;
@@ -1314,7 +1388,7 @@ void NEPModel4::loadPrecalculatedSST(const juce::String & filename)
   cout << "bins_dg_barr size : " << bins_dg_barr.size() << endl;
   for (auto & [para, index] : bin_index_map)
   {
-    cout << para.barr << "\t" << para.deltaG << "\t" << index << endl;
+    cout << para.barr << "\t" << para.deltaG << "\t" << para.kd << "\t" << index << endl;
     Bin bin = bins_dg_barr.getUnchecked(index);
     for (const auto& sst: bin.stationary_states)
     {
@@ -1324,6 +1398,7 @@ void NEPModel4::loadPrecalculatedSST(const juce::String & filename)
     }
   }
   */
+  
 
 
 
@@ -1334,7 +1409,7 @@ void NEPModel4::passSteadyStatesToSimulation()
 {
   //bool success = true;
 
-  Parameters p{current_dg, current_barr};
+  Parameters p{current_dg, current_barr, current_kd};
 
   juce::Array<SteadyState> ssts;
 
@@ -1343,7 +1418,8 @@ void NEPModel4::passSteadyStatesToSimulation()
   {
     //success = false; 
     logerrorfile << "No steady state found for simID " << simID << ", dg = " + juce::String(current_dg);
-    logerrorfile << " and barrier = " + juce::String(current_barr) << endl;
+    logerrorfile << ", barrier = " + juce::String(current_barr);
+    logerrorfile << " and kd = " + juce::String(current_kd) << endl;
     //LOG("No steady state found for dg = " + juce::String(current_dg) + " and barrier = " + juce::String(current_barr));
     //return;
   }
@@ -1434,7 +1510,7 @@ void NEPModel4::newMessage(const Simulation::SimulationEvent &ev)
       updateInternalParameters();
       proceedToNext_dGbarr();
     }
-    else if (studytype == NEP1PATCH)
+    else if (studytype == NEP1PATCH || studytype == NEP2PATCH)
     {
       launchOneGDA();
     }
