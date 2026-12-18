@@ -773,7 +773,7 @@ bool NEPModel4::isSteadyStateAlreadyIn(Model4SteadyState& sst1, juce::Array<Mode
 
 void NEPModel4::requestSteadyStateSimulation()
 {
-  cout << "--- requestSteadyStateSimulation() ---\t" << initialConditions_sst_simu.size() << endl;
+  ///cout << "--- requestSteadyStateSimulation() ---\t" << initialConditions_sst_simu.size() << endl;
   // Retrieve the next valid initial condition
   juce::Array<double> ic;
   while (initialConditions_sst_simu.size() > 0)
@@ -807,7 +807,7 @@ void NEPModel4::requestSteadyStateSimulation()
   }
 
   // request simulation thread to start
-  cout << "requestSteadyStateSimulation() : starting simulation" << endl;
+  //cout << "requestSteadyStateSimulation() : starting simulation" << endl;
   simul->startTrigger->trigger();
 }
 
@@ -815,7 +815,7 @@ void NEPModel4::requestSteadyStateSimulation()
 
 void NEPModel4::findSteadyStatesUsingSimulations()
 {
-  cout << "--- findSteadyStatesUsingSimulations() ---" << endl;
+  //cout << "--- findSteadyStatesUsingSimulations() ---" << endl;
   double high = 1.;
   double low = 0.01;
 
@@ -892,7 +892,7 @@ void NEPModel4::requestSteadyStateCalculation()
 
 void NEPModel4::proceedToNext_dGbarr()
 {
-  cout << "--- proceedToNext_dGbarr() ---" << endl;
+  //cout << "--- proceedToNext_dGbarr() ---" << endl;
   if (studytype == STEADYSTATES || studytype == STEADYSTATES_SIMU)
   {
     // update barrier and deltaG values
@@ -1293,7 +1293,7 @@ void NEPModel4::launchOneGDA()
 
 void NEPModel4::retrieveSteadyStates()
 {
-  cout << "--- retrieveSteadyStates() ---" << endl;
+  //cout << "--- retrieveSteadyStates() ---" << endl;
   if (studytype == STEADYSTATES)
   {
     for (auto & sst : simul->steadyStatesList->arraySteadyStates)
@@ -1337,11 +1337,11 @@ void NEPModel4::retrieveSteadyStates()
     m4sst.simID = simID;
     if (!isSteadyStateAlreadyIn(m4sst, tempSteadyStates))
     {
-      cout << "adding steady state !" << endl;
+      //cout << "adding steady state !" << endl;
       tempSteadyStates.add(m4sst);
     }
-    else
-      cout << "not adding steady state because already present !" << endl;
+  //  else
+  //    cout << "not adding steady state because already present !" << endl;
   }
 
 }
@@ -1352,7 +1352,6 @@ void NEPModel4::saveToMetadata(const bool & steadyStateOK)
   //std::string completename = outputdir + "/metadata.csv";
   //ofs_metadata.open(completename.c_str(), ios::ate | ios::app);
 
-  cout << "saveToMetadata() : " << endl;
   if (!ofs_metadata.is_open())
     return;
 
@@ -1401,7 +1400,7 @@ void NEPModel4::saveSteadyStatesToFile()
 
 void NEPModel4::updateInternalParameters()
 {
-  cout << "--- updateInternalParameters() ---" << endl;
+  //cout << "--- updateInternalParameters() ---" << endl;
   simID++;
   fromA2B = !fromA2B;
   nepHasError = false;
@@ -1713,7 +1712,6 @@ void NEPModel4::newMessage(const Simulation::SimulationEvent &ev)
 		// launch next gradient descent ascent
     if (studytype == STEADYSTATES)
     {
-      cout << "WARNING !!!!!!!!!!! received SimulationEvent::UPDATEPARAMS and proceed to next simu" << endl;
       retrieveSteadyStates();
       saveToMetadata(true);
       updateInternalParameters();
@@ -1723,10 +1721,11 @@ void NEPModel4::newMessage(const Simulation::SimulationEvent &ev)
     {
       launchOneGDA();
     }
+  break;
 	}
+
 	case Simulation::SimulationEvent::WILL_START:
 	{
-    cout << "received SimulationEvent::WILL_START" << endl;
 	}
 	break;
 
@@ -1754,7 +1753,7 @@ void NEPModel4::newMessage(const Simulation::SimulationEvent &ev)
 	{
     if (initialConditions_sst_simu.size() > 0)
     {
-      cout << "received SimulationEvent::FINISHED and proceed to next simu" << endl;
+      //cout << "received SimulationEvent::FINISHED and proceed to next simu" << endl;
       retrieveSteadyStates();
       requestSteadyStateSimulation();
     }
