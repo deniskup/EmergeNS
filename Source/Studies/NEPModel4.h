@@ -75,6 +75,12 @@ public:
 
   CycleFreeEnergies solveFreeEnergies(const double&);
 
+  bool isSteadyStateAlreadyIn(Model4SteadyState& sst, juce::Array<Model4SteadyState>& others);
+
+  void requestSteadyStateSimulation();
+
+  void findSteadyStatesUsingSimulations();
+
   void requestSteadyStateCalculation();
 
   void proceedToNext_dGbarr();
@@ -110,6 +116,7 @@ private:
   enum StudyType
   {
     STEADYSTATES,
+    STEADYSTATES_SIMU,
     NEP1PATCH,
     NEP2PATCH,
     NONE
@@ -141,7 +148,9 @@ private:
   int maxflips = 5;
   bool lightSaving = false;
 
+  juce::Array<Model4SteadyState> tempSteadyStates;
   juce::Array<Model4SteadyState> steadyStates;
+  juce::Array<juce::Array<double>> initialConditions_sst_simu;
   
   //juce::Array<SchloglSteadyState> stableSteadyStates;
   //juce::Array<SchloglSteadyState> saddleSteadyStates;

@@ -2,6 +2,7 @@
   "version": "0.2.0",
   "configurations": [
 
+
     {
       "name": "Run EmergeNS (Linux)",
       "type": "cppdbg",
@@ -14,7 +15,7 @@
       "stopAtEntry": false,
       "args": [
         "-config",
-        "/home/tkosc/Bureau/test/firstEscape/config.txt"
+        "/home/tkosc/Documents/postdoc-lbbe/work/robustnessFitness/gradient-descent-ascent/model4_compo/2patch/test/config.txt"
       ]
     },
 

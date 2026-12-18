@@ -1701,7 +1701,7 @@ void Simulation::resetBeforeRunning()
 
 void Simulation::start(bool restart)
 {
-
+  cout << "Simulation::start()" << endl;
   nRuns = 1;
   resetBeforeRunning();
   updateParams();
@@ -3021,6 +3021,7 @@ void Simulation::updateConcentLists()
 
 void Simulation::onContainerTriggerTriggered(Trigger *t)
 {
+  cout << "Simulation::onContainerTriggerTriggered" << endl;
   express = Generation::getInstance()->statistics->boolValue();
   if (t == genTrigger)
   {

@@ -3,6 +3,21 @@ using namespace juce;
 
 
 
+double distance(juce::Array<double> a, juce::Array<double> b)
+{
+  if (a.size() != b.size())
+    return 999999.;
+
+  double d=0.;
+
+  for (int k=0; k<a.size(); k++)
+  {
+    d += (a.getUnchecked(k)-b.getUnchecked(k)) * (a.getUnchecked(k)-b.getUnchecked(k));
+  }
+
+  d = std::sqrt(d);
+  return d;
+}
 
 
 
@@ -124,6 +139,10 @@ void NEPModel4::setConfig(std::map<String, String> configs)
   {
     if (val == "STEADYSTATES")
       studytype = STEADYSTATES; 
+    else if (val == "STEADYSTATES_SIMU")
+      studytype = STEADYSTATES_SIMU;
+    else if (val == "NEP1PATCH")
+      studytype = NEP1PATCH;
     else if (val == "NEP1PATCH")
       studytype = NEP1PATCH;
     else if (val == "NEP2PATCH")
@@ -305,6 +324,17 @@ void NEPModel4::setConfig(std::map<String, String> configs)
     NEP::getInstance()->initialConditions->setValueAtIndex(initialConditionNEP);  
     NEP::getInstance()->gdaWindowSize = windowsize;  
     NEP::getInstance()->gdaMaxFlips = maxflips;  
+  }
+
+  if (studytype == STEADYSTATES_SIMU)
+  {
+    simul->isSpace->setValue(false);
+    simul->dt->setValue(0.1);
+    simul->totalTime->setValue(10000);
+    simul->detectEquilibrium->setValue(true);
+    simul->epsilonEq->setValue(1e-8);
+    simul->concentrationMode->setValueAtIndex(0);
+    simul->gillespieMode->setValue(false);
   }
   
   Settings::getInstance()->pathToMSolve->setValue(msolvePath);
@@ -601,7 +631,7 @@ void NEPModel4::startStudy()
 void NEPModel4::finishStudy()
 {
   //simul->steadyStatesList->removeAsyncSteadyStateListener(this);
-  if (studytype == STEADYSTATES)
+  if (studytype == STEADYSTATES || studytype == STEADYSTATES_SIMU)
     saveSteadyStatesToFile();
 
   // total time of study
@@ -721,22 +751,157 @@ CycleFreeEnergies NEPModel4::solveFreeEnergies(const double& dg)
 }
 
 
+bool NEPModel4::isSteadyStateAlreadyIn(Model4SteadyState& sst1, juce::Array<Model4SteadyState>& others)
+{
+  juce::Array<double> coord1;
+  for (auto & p : sst1.steadyState.state)
+    coord1.add(p.second);
+
+  for (auto & sst_other : others)
+  {
+    juce::Array<double> coord_other;
+    for (auto & p : sst_other.steadyState.state)
+    {
+      coord_other.add(p.second);
+    }
+    if (distance(coord1, coord_other) < 1e-4)
+      return true;
+  }
+  return false;
+}
+
+
+void NEPModel4::requestSteadyStateSimulation()
+{
+  cout << "--- requestSteadyStateSimulation() ---\t" << initialConditions_sst_simu.size() << endl;
+  // Retrieve the next valid initial condition
+  juce::Array<double> ic;
+  while (initialConditions_sst_simu.size() > 0)
+  {
+    ic = initialConditions_sst_simu.getFirst();
+    initialConditions_sst_simu.remove(0);
+
+    if (ic.size() == simul->entities.size())
+      break;
+
+    LOGWARNING("Wrong initial condition format for steady state simulation, skipping.");
+  }
+
+
+  // No valid initial condition found
+  if (ic.size() != simul->entities.size())
+  {
+    //retrieveSteadyStates();
+    saveToMetadata(false);
+    updateInternalParameters();
+    proceedToNext_dGbarr();
+    return;
+  }
+
+  // set initial condition in simu thread
+  int c=0;
+  for (auto & se :  simul->entities)
+  {
+    se->startConcent.setUnchecked(0, ic.getUnchecked(c));
+    c++;
+  }
+
+  // request simulation thread to start
+  cout << "requestSteadyStateSimulation() : starting simulation" << endl;
+  simul->startTrigger->trigger();
+}
+
+
+
+void NEPModel4::findSteadyStatesUsingSimulations()
+{
+  cout << "--- findSteadyStatesUsingSimulations() ---" << endl;
+  double high = 1.;
+  double low = 0.01;
+
+  initialConditions_sst_simu.clear();
+
+  // check whether Model4 is in 1 patch or in 2 patch
+  bool is2patch = false;
+  for (auto& se : simul->entities)
+  {
+    if (se->name.contains("B'") || se->name.contains("A'"))
+    {
+      is2patch = true;
+      break;
+    }
+  }
+
+  // number of simulations to throw
+  int nsim = is2patch ? 4 : 2;
+  juce::Array<juce::Array<double>> initialConditions;
+  for (int i=0; i < nsim; i++)
+  {
+    juce::Array<double> ic;
+    for (auto& se : simul->entities)
+    {
+      if (se->name == "A3" || se->name == "B3" || se->name == "A'3" || se->name == "B'3") // food always start with high values
+      {
+        ic.add(high);
+      }
+      else if (se->name == "A'2" || se->name == "A'5" || se->name == "A'4" || se->name == "A'") // core/waste entities of A' cycle
+      {
+        double c = i < 2 ? high : low;
+        ic.add(c);
+      }
+      else if (se->name == "B'2" || se->name == "B'5" || se->name == "B'4" || se->name == "B'") // core/waste entities of B' cycle
+      {
+        double c = i >= 2 ? high : low;
+        ic.add(c);
+      }
+      else if (se->name == "A2" ||se->name == "A5" || se->name == "A4" || se->name == "A") // core/waste entities of A cycle
+      {
+        if (i%2 == 0)
+          ic.add(high);
+        else
+          ic.add(low);
+      }
+      else if (se->name == "B2" ||se->name == "B5" || se->name == "B4" || se->name == "B") // core/waste entities of B cycle
+      {
+        if (i%2 != 0)
+          ic.add(high);
+        else
+          ic.add(low);
+      }
+      else  // remaining entities are cross-products A2B, AB2, A'2B', A'B'2
+        ic.add(low); 
+      
+    }
+    initialConditions_sst_simu.add(ic);
+  }
+
+  requestSteadyStateSimulation();
+}
+
+
+
 void NEPModel4::requestSteadyStateCalculation()
 {
-  simul->steadyStatesList->computeSteadyStates();
+  if (studytype == STEADYSTATES) // ask simu thread to launch msolve
+    simul->steadyStatesList->computeSteadyStates();
+  else if (studytype == STEADYSTATES_SIMU) // pilote simu thread
+    findSteadyStatesUsingSimulations();
 }
 
 
 
 void NEPModel4::proceedToNext_dGbarr()
 {
-  if (studytype == STEADYSTATES)
+  cout << "--- proceedToNext_dGbarr() ---" << endl;
+  if (studytype == STEADYSTATES || studytype == STEADYSTATES_SIMU)
   {
     // update barrier and deltaG values
     if (update_dGbarr())
     {
-      // request steady state calculation for current theta-kd pair
-      requestSteadyStateCalculation();
+      if (studytype == STEADYSTATES) // request steady state calculation for current theta-kd pair
+        requestSteadyStateCalculation();
+      else if (studytype == STEADYSTATES_SIMU)
+        findSteadyStatesUsingSimulations();
     }
     else  
       return;
@@ -1128,19 +1293,55 @@ void NEPModel4::launchOneGDA()
 
 void NEPModel4::retrieveSteadyStates()
 {
-  for (auto & sst : simul->steadyStatesList->arraySteadyStates)
+  cout << "--- retrieveSteadyStates() ---" << endl;
+  if (studytype == STEADYSTATES)
   {
-    //if (sst.isStable)
-   // {
-      SteadyState copySST(sst);
-      Model4SteadyState m4sst;
-      m4sst.steadyState = copySST;
-      m4sst.barr = current_barr;
-      m4sst.deltaG = current_dg;
-      m4sst.kd = current_kd;
-      m4sst.simID = simID;
-      steadyStates.add(m4sst);
-   // }
+    for (auto & sst : simul->steadyStatesList->arraySteadyStates)
+    {
+      //if (sst.isStable)
+    // {
+        SteadyState copySST(sst);
+        Model4SteadyState m4sst;
+        m4sst.steadyState = copySST;
+        m4sst.barr = current_barr;
+        m4sst.deltaG = current_dg;
+        m4sst.kd = current_kd;
+        m4sst.simID = simID;
+        steadyStates.add(m4sst);
+    // }
+    }
+  }
+  else if (studytype == STEADYSTATES_SIMU)
+  {
+    // build a steady state in the emergens format
+    SteadyState sst;
+    sst.isStable = true;
+    sst.isBorder = false;
+    sst.warning = false;
+    sst.positiveEigenVal = 0; 
+    sst.isPartiallyStable = false;
+    sst.isDiagonalized = false;
+    State state;
+    for (auto& se : simul->entities)
+    {
+      state.add(std::make_pair(se, se->concent.getUnchecked(0)));
+    }
+    sst.state = state;
+
+    // store in local format
+    Model4SteadyState m4sst; 
+    m4sst.steadyState = sst;
+    m4sst.barr = current_barr;
+    m4sst.deltaG = current_dg;
+    m4sst.kd = current_kd;
+    m4sst.simID = simID;
+    if (!isSteadyStateAlreadyIn(m4sst, tempSteadyStates))
+    {
+      cout << "adding steady state !" << endl;
+      tempSteadyStates.add(m4sst);
+    }
+    else
+      cout << "not adding steady state because already present !" << endl;
   }
 
 }
@@ -1151,12 +1352,13 @@ void NEPModel4::saveToMetadata(const bool & steadyStateOK)
   //std::string completename = outputdir + "/metadata.csv";
   //ofs_metadata.open(completename.c_str(), ios::ate | ios::app);
 
+  cout << "saveToMetadata() : " << endl;
   if (!ofs_metadata.is_open())
     return;
 
-  if (studytype == STEADYSTATES)
+  if (studytype == STEADYSTATES || studytype == STEADYSTATES_SIMU)
   {
-    ofs_metadata << simID << "," << current_dg << "," << current_barr << "," << current_kd << endl;
+    ofs_metadata << simID << "," << current_dg << "," << current_barr << "," << current_kd << "," << steadyStateOK << endl;
   }
   else
   {
@@ -1183,6 +1385,7 @@ void NEPModel4::saveSteadyStatesToFile()
   }
   out << std::endl;
 
+  cout << "STEADY STATES SIZE = " << steadyStates.size() << endl;
 
   for (auto & m4sst : steadyStates)
   {
@@ -1198,9 +1401,14 @@ void NEPModel4::saveSteadyStatesToFile()
 
 void NEPModel4::updateInternalParameters()
 {
+  cout << "--- updateInternalParameters() ---" << endl;
   simID++;
   fromA2B = !fromA2B;
   nepHasError = false;
+  for (auto & sst : tempSteadyStates)
+    steadyStates.add(sst);
+  tempSteadyStates.clear();
+  //cout << "updateInternalParameters(). new sst size : " << steadyStates.size() << endl;
 }
 
 
@@ -1505,6 +1713,7 @@ void NEPModel4::newMessage(const Simulation::SimulationEvent &ev)
 		// launch next gradient descent ascent
     if (studytype == STEADYSTATES)
     {
+      cout << "WARNING !!!!!!!!!!! received SimulationEvent::UPDATEPARAMS and proceed to next simu" << endl;
       retrieveSteadyStates();
       saveToMetadata(true);
       updateInternalParameters();
@@ -1517,6 +1726,7 @@ void NEPModel4::newMessage(const Simulation::SimulationEvent &ev)
 	}
 	case Simulation::SimulationEvent::WILL_START:
 	{
+    cout << "received SimulationEvent::WILL_START" << endl;
 	}
 	break;
 
@@ -1542,6 +1752,20 @@ void NEPModel4::newMessage(const Simulation::SimulationEvent &ev)
 
 	case Simulation::SimulationEvent::FINISHED:
 	{
+    if (initialConditions_sst_simu.size() > 0)
+    {
+      cout << "received SimulationEvent::FINISHED and proceed to next simu" << endl;
+      retrieveSteadyStates();
+      requestSteadyStateSimulation();
+    }
+    else // proceed to next dg_barr values
+    {
+      cout << "received SimulationEvent::FINISHED and proceed to next dg-barr-kd values" << endl;
+      retrieveSteadyStates();
+      saveToMetadata(true);
+      updateInternalParameters();
+      proceedToNext_dGbarr();
+    }
 	}
 
 	} // end switch
