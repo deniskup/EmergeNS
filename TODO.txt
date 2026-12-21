@@ -6,6 +6,8 @@ In particular would help reducing memory in FirstEscapeStudy, since for the mome
 
 -------------------
 
+-click on Continue does not work anymore
+
 -nonminimal PACs don't respect the constraint that each entity appear as reactant and product
 
 -disabling entities and reactions does not work
