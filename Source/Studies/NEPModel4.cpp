@@ -1169,8 +1169,8 @@ bool NEPModel4::arrangeSteadyStates2PATCH(SteadyStates2PatchIndex& sstIndex)
     double abund_Bprime = 0.;
     for (auto & pair : sst.state)
     {
-      if (i==0)
-        cout << pair.first->name << "\t" << pair.second << endl;
+      //if (i==0)
+      //  cout << pair.first->name << "\t" << pair.second << endl;
       if (pair.first->name == "A2" || pair.first->name == "A5" || pair.first->name == "A4")
         abund_A += pair.second;
       if (pair.first->name == "B2" || pair.first->name == "B5" || pair.first->name == "B4")
@@ -1355,6 +1355,7 @@ bool NEPModel4::writeCustomIC(const bool& fromA2B,
 
 else if (studytype == NEP2PATCH)
 {
+  //cout << "witeCustomIC() NEP2PATCH" << endl;
    // Bistability assumed to be true in this function, has already been checked before.
     int iAA = index2patch.indexAA; 
     int iBB = index2patch.indexBB;
@@ -1362,6 +1363,7 @@ else if (studytype == NEP2PATCH)
     
     if (iAA<0 || iBB<0 || iAB<0)
     {
+     // cout << "flag return false" << endl;
       return false;
     }
 
@@ -1370,12 +1372,13 @@ else if (studytype == NEP2PATCH)
     int istart = fromA2B ? iAA : iBB;
     int iend = fromA2B ? iBB : iAA;
 
+    //cout << istart << " --> " << iAB << " --> " << iend << endl;
+
     // retrieve steady states
     SteadyState sst_start = simul->steadyStatesList->arraySteadyStates.getUnchecked(istart);
     SteadyState sst_intermediate = simul->steadyStatesList->arraySteadyStates.getUnchecked(iAB);
     SteadyState sst_end = simul->steadyStatesList->arraySteadyStates.getUnchecked(iend);
 
-    juce::Array<SteadyState> ssts;
     ssts.add(sst_start);
     ssts.add(sst_intermediate);
     ssts.add(sst_end);
@@ -1383,6 +1386,11 @@ else if (studytype == NEP2PATCH)
 
 int nent = simul->entities.size();
 
+if (ssts.size() < 2)
+{
+  //cout << "flag 2 return false" << endl;
+  return false;
+}
 
 // write initial condition
 for (auto & sst : ssts)
@@ -1436,7 +1444,7 @@ void NEPModel4::launchOneGDA()
     //canContinue = sstIndex.indexAA != -1 && sstIndex.indexBB != -1;
   }
 
-  cout << "Can continue ? " << canContinue << endl;
+  //cout << "Can continue ? " << canContinue << endl;
 
   if (canContinue)
   {      
@@ -1466,14 +1474,24 @@ void NEPModel4::launchOneGDA()
       // outputfile filename
       //outputfile = "./gda/simID-" + to_string(simID) + "_theta_" + to_string(current_theta) + "_kd_" + to_string(current_kd) + (low2high ? "_low-high" : "_high-low") + ".csv";
       outputfile = outputdir + "/simID-" + to_string(simID) + "_barr_" + to_string(current_barr) 
-      + "_dG_" + to_string(current_dg) + (fromA2B ? "_A-B" : "_B-A") + ".csv";
+      + "_dG_" + to_string(current_dg);
+      if (studytype == NEP2PATCH)
+      {
+        //std::stringstream stream;
+        //stream << std::fixed << std::setprecision(6) << current_kd << endl;
+        //std::string str_kd = std::format("{.6f}", current_kd); // c++ 20 only
+        char c_kd[100];
+        sprintf(c_kd, "%.6f", current_kd);
+        outputfile += "_kd_" + std::string(c_kd);
+      }
+      outputfile += (fromA2B ? "_A-B.csv" : "_B-A.csv");
       NEP::getInstance()->setCustomOutputFilename(outputfile);
 
       // reset dtau value
       NEP::getInstance()->dtau->setValue(dtau);
 
 
-      cout << "Calling GDA start" << endl;
+      //cout << "Calling GDA start" << endl;
       // launch one gradient descent ascent
       NEP::getInstance()->startDescent->trigger();
       
