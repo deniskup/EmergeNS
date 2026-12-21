@@ -15,8 +15,7 @@
       "stopAtEntry": false,
       "args": [
         "-config",
-        "/home/tkosc/Documents/postdoc-lbbe/work/robustnessFitness/gradient-descent-ascent/model4_compo/2patch/test/config.txt"
-      ]
+        "/home/tkosc/Documents/postdoc-lbbe/work/robustnessFitness/gradient-descent-ascent/model4_compo/2patch/steadyStatesStudy"]
     },
 
     {

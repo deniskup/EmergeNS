@@ -13,6 +13,7 @@
 #include "Simulation/Simulation.h"
 #include "Simulation/NEP.h"
 #include "Simulation/SteadyStates.h"
+#include "Simulation/PhasePlane.h"
 
 
 struct ThermoKinPair
@@ -32,6 +33,7 @@ struct CycleFreeEnergies
 struct Model4SteadyState
 {
   SteadyState steadyState;
+  juce::Array<std::pair<int, float>> seIDsteadyState;
   double barr = 0.;
   double deltaG = 0.;
   double kd = 0.;
@@ -42,6 +44,15 @@ struct SteadyStatesIndex
 {
   int indexA = -1;
   int indexB = -1;
+  int indexSaddle = -1;
+};
+
+struct SteadyStates2PatchIndex
+{
+  int indexAA = -1;
+  int indexAB = -1;
+  int indexBA = -1;
+  int indexBB = -1;
   int indexSaddle = -1;
 };
 
@@ -85,13 +96,17 @@ public:
 
   void proceedToNext_dGbarr();
 
-  void arrangeSteadyStates(SteadyStatesIndex&);
+  bool arrangeSteadyStates(SteadyStatesIndex&);
 
-  bool writeCustomIC(const bool&);
+  bool arrangeSteadyStates2PATCH(SteadyStates2PatchIndex&);
+
+  bool writeCustomIC(const bool&, const SteadyStatesIndex&, const SteadyStates2PatchIndex&);
 
   void launchOneGDA();
 
-  void retrieveSteadyStates();
+  void retrieveSteadyStatesFromCalculation();
+
+  void retrieveSteadyStatesFromSimu(ConcentrationGrid&);
 
   void saveToMetadata(const bool&);
 
@@ -150,7 +165,7 @@ private:
 
   juce::Array<Model4SteadyState> tempSteadyStates;
   juce::Array<Model4SteadyState> steadyStates;
-  juce::Array<juce::Array<double>> initialConditions_sst_simu;
+  juce::Array<juce::Array<float>> initialConditions_sst_simu;
   
   //juce::Array<SchloglSteadyState> stableSteadyStates;
   //juce::Array<SchloglSteadyState> saddleSteadyStates;

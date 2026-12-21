@@ -545,6 +545,7 @@ void PhasePlane::addRun(Run * newrun)
 {
   addChildControllableContainer(newrun);
   runs.add(newrun);
+  nRuns->setValue(runs.size());
 }
 
 

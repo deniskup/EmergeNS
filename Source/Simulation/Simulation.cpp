@@ -1979,10 +1979,25 @@ void Simulation::requestProceedingToNextRun(const int _run)
 void Simulation::resetForNextRun()
 {
   currentRun++;
+  int nSteps_spare = nSteps;
   nSteps = 0; // re-initialize step counter
   currentTime = 0.;
   nextGillespieCheckpoint = dt->floatValue() * (float) checkPoint;
   previousGillespieTime = 0.;
+
+  // save current concentration values for listeners
+  ConcentrationGrid concGrid;
+  for (auto &p : Space::getInstance()->spaceGrid)
+  {
+    for (auto &ent : entitiesDrawn)
+    {
+      // pair<int, SimEntity*> pr = make_pair(p.id, ent);
+      pair<int, int> pr = make_pair(p.id, ent->idSAT);
+      concGrid[pr] = ent->concent[p.id];
+      // entityValues.add(ent->concent[0]);
+    }
+  }
+
   // reset concentrations to next run initial conditions
   for (auto &[name, startconc] : initialConcentrations[currentRun])
   {
@@ -2012,8 +2027,9 @@ void Simulation::resetForNextRun()
     kinetics->shakeSeedValue();
 
   // message to listeners
-  simNotifier.addMessage(new SimulationEvent(SimulationEvent::NEWRUN, this, redrawPatch, redrawRun, currentRun));
+  simNotifier.addMessage(new SimulationEvent(SimulationEvent::NEWRUN, this, redrawPatch, redrawRun, currentRun, nSteps_spare, nSteps_spare*dt->floatValue(), concGrid));
 }
+
 
 void Simulation::nextRedrawStep(ConcentrationSnapshot& concSnap, std::unordered_map<int, RACSnapshot>& racSnaps)
 {

@@ -299,11 +299,12 @@ void NEPModel4::setConfig(std::map<String, String> configs)
     }
   }
 
-  if (initialConditionNEP != 0)
+  if (initialConditionNEP != 0 && studytype == NEP1PATCH)
   {
-    LOG("Forcing straight line initial condition in NEPModel4 study.");
+    LOG("Forcing initial condition to be straight line for model4 with 1 patch.");
     initialConditionNEP = 0;
   }
+ 
 
   
   // set some basic NEP configs
@@ -335,6 +336,10 @@ void NEPModel4::setConfig(std::map<String, String> configs)
     simul->epsilonEq->setValue(1e-8);
     simul->concentrationMode->setValueAtIndex(0);
     simul->gillespieMode->setValue(false);
+    for (auto & se : simul->entities)
+    {
+      se->entity->draw->setValue(true);
+    }
   }
   
   Settings::getInstance()->pathToMSolve->setValue(msolvePath);
@@ -754,16 +759,47 @@ CycleFreeEnergies NEPModel4::solveFreeEnergies(const double& dg)
 bool NEPModel4::isSteadyStateAlreadyIn(Model4SteadyState& sst1, juce::Array<Model4SteadyState>& others)
 {
   juce::Array<double> coord1;
-  for (auto & p : sst1.steadyState.state)
-    coord1.add(p.second);
+  if (studytype == STEADYSTATES_SIMU)
+  {
+    for (auto & p : sst1.seIDsteadyState)
+    {
+      coord1.add(p.second);
+    }
+  }
+  else if (studytype == STEADYSTATES)
+  {
+    for (auto & p : sst1.steadyState.state)
+    {
+      coord1.add(p.second);
+    }
+  }
+
 
   for (auto & sst_other : others)
   {
     juce::Array<double> coord_other;
-    for (auto & p : sst_other.steadyState.state)
+    if (studytype == STEADYSTATES_SIMU)
     {
-      coord_other.add(p.second);
+      for (auto & p : sst_other.seIDsteadyState)
+      {
+        coord_other.add(p.second);
+      }
     }
+    else if (studytype == STEADYSTATES)
+    {
+      for (auto & p : sst_other.steadyState.state)
+      {
+        coord_other.add(p.second);
+      }
+    }
+
+    
+    //cout << "distance = " << distance(coord1, coord_other) << endl;
+    //cout << "coord sizes : " << coord1.size() << " vs " << coord_other.size() << endl;
+    //for (int k=0; k<coord1.size(); k++)
+    //{
+    //  cout << coord1.getUnchecked(k) << "\t" << coord_other.getUnchecked(k) << endl;
+    //}
     if (distance(coord1, coord_other) < 1e-4)
       return true;
   }
@@ -775,7 +811,9 @@ void NEPModel4::requestSteadyStateSimulation()
 {
   ///cout << "--- requestSteadyStateSimulation() ---\t" << initialConditions_sst_simu.size() << endl;
   // Retrieve the next valid initial condition
-  juce::Array<double> ic;
+  
+  /*
+  juce::Array<float> ic;
   while (initialConditions_sst_simu.size() > 0)
   {
     ic = initialConditions_sst_simu.getFirst();
@@ -809,6 +847,10 @@ void NEPModel4::requestSteadyStateSimulation()
   // request simulation thread to start
   //cout << "requestSteadyStateSimulation() : starting simulation" << endl;
   simul->startTrigger->trigger();
+
+  */
+
+  PhasePlane::getInstance()->start->trigger();
 }
 
 
@@ -816,7 +858,7 @@ void NEPModel4::requestSteadyStateSimulation()
 void NEPModel4::findSteadyStatesUsingSimulations()
 {
   //cout << "--- findSteadyStatesUsingSimulations() ---" << endl;
-  double high = 1.;
+  double high = 10.;
   double low = 0.01;
 
   initialConditions_sst_simu.clear();
@@ -834,12 +876,15 @@ void NEPModel4::findSteadyStatesUsingSimulations()
 
   // number of simulations to throw
   int nsim = is2patch ? 4 : 2;
-  juce::Array<juce::Array<double>> initialConditions;
+  juce::Array<juce::String> entityNames;
   for (int i=0; i < nsim; i++)
   {
-    juce::Array<double> ic;
+    juce::Array<float> ic;
     for (auto& se : simul->entities)
     {
+      if (i==0)
+        entityNames.add(se->name);
+
       if (se->name == "A3" || se->name == "B3" || se->name == "A'3" || se->name == "B'3") // food always start with high values
       {
         ic.add(high);
@@ -875,7 +920,18 @@ void NEPModel4::findSteadyStatesUsingSimulations()
     initialConditions_sst_simu.add(ic);
   }
 
+  // init multiple runs
+  PhasePlane::getInstance()->clearAllRuns();
+  for (int i=0; i<nsim; i++)
+  {
+    juce::String name = "run" + juce::String(i);
+    Run * run = new Run(name, entityNames, initialConditions_sst_simu.getUnchecked(i));
+    PhasePlane::getInstance()->addRun(run);
+  }
+
+
   requestSteadyStateSimulation();
+  
 }
 
 
@@ -946,11 +1002,10 @@ void NEPModel4::proceedToNext_dGbarr()
 }
 
 
-void NEPModel4::arrangeSteadyStates(SteadyStatesIndex& sstIndex)
+bool NEPModel4::arrangeSteadyStates(SteadyStatesIndex& sstIndex)
 {
   // check bistability
   int nStable = 0;
-  //cout << "simul->steadyStatesList->arraySteadyStates.size : " << simul->steadyStatesList->arraySteadyStates.size() << endl;
   for (auto & sst : simul->steadyStatesList->arraySteadyStates)
   {
     if (sst.isStable)
@@ -968,8 +1023,9 @@ void NEPModel4::arrangeSteadyStates(SteadyStatesIndex& sstIndex)
     sstIndex.indexA = -1;
     sstIndex.indexB = -1;
     sstIndex.indexSaddle = -1;
-    return;
+    return false;
   }
+
 
   for (int i=0; i<simul->steadyStatesList->arraySteadyStates.size(); i++)
   {
@@ -980,9 +1036,9 @@ void NEPModel4::arrangeSteadyStates(SteadyStatesIndex& sstIndex)
     double abund_Bcycle = 0.;
     for (auto & pair : sst.state)
     {
-      if (pair.first->name == "A2" || pair.first->name == "A5" || pair.first->name == "A5")
+      if (pair.first->name == "A2" || pair.first->name == "A5" || pair.first->name == "A4")
         abund_Acycle += pair.second;
-      if (pair.first->name == "B2" || pair.first->name == "B5" || pair.first->name == "B5")
+      if (pair.first->name == "B2" || pair.first->name == "B5" || pair.first->name == "B4")
         abund_Bcycle += pair.second;
     }
 
@@ -999,7 +1055,7 @@ void NEPModel4::arrangeSteadyStates(SteadyStatesIndex& sstIndex)
   // leave function if one of the two stable steady states is not found
   if (Adominates == -1 || Bdominates == -1)
   {
-    return;
+    return false;
   }
 
   // calculate abundances A and B in SST where A dominates
@@ -1055,22 +1111,117 @@ void NEPModel4::arrangeSteadyStates(SteadyStatesIndex& sstIndex)
 
   if (i_saddle.size() != 1)
   {
-    return;
+    return false;
   }
   sstIndex.indexSaddle = i_saddle.getUnchecked(0);
 
   
-  cout << "A dominates = " << Adominates << endl;
-  cout << "B dominates = " << Bdominates << endl;
-  cout << "Saddle = " << i_saddle.getUnchecked(0) << endl;
+  //cout << "A dominates = " << Adominates << endl;
+  //cout << "B dominates = " << Bdominates << endl;
+  //cout << "Saddle = " << i_saddle.getUnchecked(0) << endl;
 
-  return;
+  return true;
   
 }
 
 
 
-bool NEPModel4::writeCustomIC(const bool& fromA2B)
+bool NEPModel4::arrangeSteadyStates2PATCH(SteadyStates2PatchIndex& sstIndex)
+{
+  //cout << "--- arrangeSteadyStates2PATCH() ---" << endl;
+  // check bistability
+  int nStable = 0;
+  for (auto & sst : simul->steadyStatesList->arraySteadyStates)
+  {
+    if (sst.isStable)
+      nStable ++;
+  }
+
+  //cout << "nstables = " << nStable << endl;
+
+
+   if (nStable < 2)
+  {
+    sstIndex.indexAA = -1;
+    sstIndex.indexAB = -1;
+    sstIndex.indexBA = -1;
+    sstIndex.indexBB = -1;
+    sstIndex.indexSaddle = -1;
+    cout << "returning false flag 1" << endl;
+    return false;
+  }
+
+   // find stable steady states dominated by A cycle and B cycle.
+  int AA = -1;
+  int AB = -1;
+  int BA = -1;
+  int BB = -1;
+
+  for (int i=0; i<simul->steadyStatesList->arraySteadyStates.size(); i++)
+  {
+    //cout << "SST #" << i << endl;
+    SteadyState sst = simul->steadyStatesList->arraySteadyStates.getUnchecked(i);
+    if (!sst.isStable)
+      continue;
+    double abund_A = 0.;
+    double abund_Aprime = 0.;
+    double abund_B = 0.;
+    double abund_Bprime = 0.;
+    for (auto & pair : sst.state)
+    {
+      if (i==0)
+        cout << pair.first->name << "\t" << pair.second << endl;
+      if (pair.first->name == "A2" || pair.first->name == "A5" || pair.first->name == "A4")
+        abund_A += pair.second;
+      if (pair.first->name == "B2" || pair.first->name == "B5" || pair.first->name == "B4")
+        abund_B += pair.second;
+      if (pair.first->name == "A'2" || pair.first->name == "A'5" || pair.first->name == "A'4")
+        abund_Aprime += pair.second;
+      if (pair.first->name == "B'2" || pair.first->name == "B'5" || pair.first->name == "B'4")
+        abund_Bprime += pair.second;
+    }
+
+    //cout << abund_A << "\t" << abund_Aprime << "\t" << abund_B << "\t" << abund_Bprime << endl;
+
+    if (abund_A > abund_B & abund_Aprime > abund_Bprime)
+      AA = i;
+    if (abund_A < abund_B & abund_Aprime < abund_Bprime)
+      BB = i;
+    if (abund_A > abund_B & abund_Aprime < abund_Bprime)
+      AB = i;
+    if (abund_A < abund_B & abund_Aprime > abund_Bprime)
+      BA = i;
+  }
+
+  sstIndex.indexAA = AA;
+  sstIndex.indexAB = AB;
+  sstIndex.indexBA = BA;
+  sstIndex.indexBB = BB;
+
+
+  if (AA == -1 || BB == -1)
+  {
+    //cout << "returning false flag 2" << endl;
+    //cout << AA << "," << AB << "," << BA << "," << BB << endl;
+    return false;
+  }
+  
+
+  
+  //cout << "AA = " << AA << endl;
+  //cout << "AB = " << AB << endl;
+  //cout << "BA = " << BA << endl;
+ // cout << "BB = " << BB << endl;
+
+  return true;
+  
+}
+
+
+
+bool NEPModel4::writeCustomIC(const bool& fromA2B, 
+  const SteadyStatesIndex& index1patch, 
+  const SteadyStates2PatchIndex& index2patch)
 {
   //simul->steadyStatesList->printSteadyStates();
 
@@ -1094,128 +1245,164 @@ bool NEPModel4::writeCustomIC(const bool& fromA2B)
   }
   icfile << std::endl;
 
-
-  // Bistability assumed to be true in this function, has already been checked before.
-  int iA = -1; int iB = -1;
-  double abundA_high = 0.; double abundB_high = 0.;
-  for (int i=0; i<simul->steadyStatesList->arraySteadyStates.size(); i++)
-  {
-    SteadyState sst = simul->steadyStatesList->arraySteadyStates.getUnchecked(i);
-    if (sst.isStable)
-    {
-      double A, B = 0;
-      for (auto & se_abund : sst.state)
-      {
-        if (se_abund.first->name=="A2" || se_abund.first->name=="A4" | se_abund.first->name=="A5")
-          A += se_abund.second;
-        if (se_abund.first->name=="B2" || se_abund.first->name=="B4" | se_abund.first->name=="B5")
-          B += se_abund.second;
-      }
-      if (A>abundA_high)
-      {
-        iA = i;
-        abundA_high = A;
-      }
-      if (B>abundB_high)
-      {
-        iB = i;
-        abundB_high = B;
-      }
-    }
-  }
-
-
-  if (iA<0 || iB<0)
-  {
-    return false;
-  }
-
-  if (abundA_high<0. || abundB_high<0.)
-  {
-    return false;
-  }
-
-  // get abundance of B in SST where A dominates
-  double abundA_low = 0.; double abundB_low = 0.;
-  for (auto & se_abund : simul->steadyStatesList->arraySteadyStates.getUnchecked(iA).state)
-  {
-    if (se_abund.first->name=="B2" || se_abund.first->name=="B4" | se_abund.first->name=="B5")
-    {
-      abundB_low += se_abund.second;
-    }
-  }
-
-   // get abundance of A in SST where B dominates
-  for (auto & se_abund : simul->steadyStatesList->arraySteadyStates.getUnchecked(iB).state)
-  {
-    if (se_abund.first->name=="A2" || se_abund.first->name=="A4" | se_abund.first->name=="A5")
-      abundA_low += se_abund.second;
-  }
-
-
-
-  // get saddle point located within rectangle (mist be unique)
-  // (Alow, Blow) , (Alow, Bhigh) , (Ahigh, Bhigh), (Ahigh, Blow)
-  juce::Array<int> i_saddle;
-  for (int i=0; i<simul->steadyStatesList->arraySteadyStates.size(); i++)
-  {
-    SteadyState sst = simul->steadyStatesList->arraySteadyStates.getUnchecked(i);
-    if (!sst.isStable && !sst.isBorder)
-    {
-      double a = 0.;
-      double b = 0.;
-      for (auto & se_abund : sst.state)
-      {
-        if (se_abund.first->name=="A2" || se_abund.first->name=="A4" | se_abund.first->name=="A5")
-          a += se_abund.second;
-        if (se_abund.first->name=="B2" || se_abund.first->name=="B4" | se_abund.first->name=="B5")
-          b += se_abund.second;
-      }
-      if (a >= abundA_low && a <= abundA_high && b >= abundB_low && b <= abundB_high)
-        i_saddle.add(i);
-    }
-  }
-
-  if (i_saddle.size() != 1)
-  {
-    return false;
-  }
-
-  // write A --> saddle --> B or reverse
-  int istart = fromA2B ? iA : iB;
-  int iend = fromA2B ? iB : iA;
-
-  // retrieve steady states
-  SteadyState sst_start = simul->steadyStatesList->arraySteadyStates.getUnchecked(istart);
-  SteadyState sst_intermediate = simul->steadyStatesList->arraySteadyStates.getUnchecked(i_saddle.getUnchecked(0));
-  SteadyState sst_end = simul->steadyStatesList->arraySteadyStates.getUnchecked(iend);
-
+  // array of steady states constituing the initial condition
   juce::Array<SteadyState> ssts;
-  ssts.add(sst_start);
-  ssts.add(sst_intermediate);
-  ssts.add(sst_end);
-  int nent = simul->entities.size();
 
-
-  // write initial condition
-  for (auto & sst : ssts)
+  if (studytype == NEP1PATCH)
   {
-    // q ccordinate
-    for (auto & pair : sst.state)
-      icfile << pair.second << ",";
-    // p coordinate
-    for (int k=0; k<nent; k++)
+
+    // Bistability assumed to be true in this function, has already been checked before.
+    int iA = index1patch.indexA;
+    int iB = index1patch.indexB;
+
+    double abundA_high = 0.; double abundB_high = 0.;
+    for (int i=0; i<simul->steadyStatesList->arraySteadyStates.size(); i++)
     {
-      string comma = k==nent-1 ? "" : ",";
-      icfile << "0." << comma;
+      SteadyState sst = simul->steadyStatesList->arraySteadyStates.getUnchecked(i);
+      if (sst.isStable)
+      {
+        double A, B = 0;
+        for (auto & se_abund : sst.state)
+        {
+          if (se_abund.first->name=="A2" || se_abund.first->name=="A4" | se_abund.first->name=="A5")
+            A += se_abund.second;
+          if (se_abund.first->name=="B2" || se_abund.first->name=="B4" | se_abund.first->name=="B5")
+            B += se_abund.second;
+        }
+        if (A>abundA_high)
+        {
+          iA = i;
+          abundA_high = A;
+        }
+        if (B>abundB_high)
+        {
+          iB = i;
+          abundB_high = B;
+        }
+      }
     }
-    icfile << endl;
+
+
+    if (iA<0 || iB<0)
+    {
+      return false;
+    }
+
+    if (abundA_high<0. || abundB_high<0.)
+    {
+      return false;
+    }
+
+    // get abundance of B in SST where A dominates
+    double abundA_low = 0.; double abundB_low = 0.;
+    for (auto & se_abund : simul->steadyStatesList->arraySteadyStates.getUnchecked(iA).state)
+    {
+      if (se_abund.first->name=="B2" || se_abund.first->name=="B4" | se_abund.first->name=="B5")
+      {
+        abundB_low += se_abund.second;
+      }
+    }
+
+    // get abundance of A in SST where B dominates
+    for (auto & se_abund : simul->steadyStatesList->arraySteadyStates.getUnchecked(iB).state)
+    {
+      if (se_abund.first->name=="A2" || se_abund.first->name=="A4" | se_abund.first->name=="A5")
+        abundA_low += se_abund.second;
+    }
+
+
+
+    // get saddle point located within rectangle (must be unique)
+    // (Alow, Blow) , (Alow, Bhigh) , (Ahigh, Bhigh), (Ahigh, Blow)
+    juce::Array<int> i_saddle;
+    for (int i=0; i<simul->steadyStatesList->arraySteadyStates.size(); i++)
+    {
+      SteadyState sst = simul->steadyStatesList->arraySteadyStates.getUnchecked(i);
+      if (!sst.isStable && !sst.isBorder)
+      {
+        double a = 0.;
+        double b = 0.;
+        for (auto & se_abund : sst.state)
+        {
+          if (se_abund.first->name=="A2" || se_abund.first->name=="A4" | se_abund.first->name=="A5")
+            a += se_abund.second;
+          if (se_abund.first->name=="B2" || se_abund.first->name=="B4" | se_abund.first->name=="B5")
+            b += se_abund.second;
+        }
+        if (a >= abundA_low && a <= abundA_high && b >= abundB_low && b <= abundB_high)
+          i_saddle.add(i);
+      }
+    }
+
+    if (i_saddle.size() != 1)
+    {
+      return false;
+    }
+
+    // write A --> saddle --> B or reverse
+    int istart = fromA2B ? iA : iB;
+    int iend = fromA2B ? iB : iA;
+
+    // retrieve steady states
+    SteadyState sst_start = simul->steadyStatesList->arraySteadyStates.getUnchecked(istart);
+    SteadyState sst_intermediate = simul->steadyStatesList->arraySteadyStates.getUnchecked(i_saddle.getUnchecked(0));
+    SteadyState sst_end = simul->steadyStatesList->arraySteadyStates.getUnchecked(iend);
+
+    ssts.add(sst_start);
+    ssts.add(sst_intermediate);
+    ssts.add(sst_end);
   }
 
-  // close file
-  icfile.close();
+else if (studytype == NEP2PATCH)
+{
+   // Bistability assumed to be true in this function, has already been checked before.
+    int iAA = index2patch.indexAA; 
+    int iBB = index2patch.indexBB;
+    int iAB = index2patch.indexAB;
+    
+    if (iAA<0 || iBB<0 || iAB<0)
+    {
+      return false;
+    }
 
-  return true;
+ 
+    // write AA --> AB --> BB or reverse
+    int istart = fromA2B ? iAA : iBB;
+    int iend = fromA2B ? iBB : iAA;
+
+    // retrieve steady states
+    SteadyState sst_start = simul->steadyStatesList->arraySteadyStates.getUnchecked(istart);
+    SteadyState sst_intermediate = simul->steadyStatesList->arraySteadyStates.getUnchecked(iAB);
+    SteadyState sst_end = simul->steadyStatesList->arraySteadyStates.getUnchecked(iend);
+
+    juce::Array<SteadyState> ssts;
+    ssts.add(sst_start);
+    ssts.add(sst_intermediate);
+    ssts.add(sst_end);
+}
+
+int nent = simul->entities.size();
+
+
+// write initial condition
+for (auto & sst : ssts)
+{
+  // q ccordinate
+  for (auto & pair : sst.state)
+    icfile << pair.second << ",";
+  // p coordinate
+  for (int k=0; k<nent; k++)
+  {
+    string comma = k==nent-1 ? "" : ",";
+    icfile << "0." << comma;
+  }
+  icfile << endl;
+}
+
+// close file
+icfile.close();
+
+return true;
 }
 
 
@@ -1227,16 +1414,32 @@ void NEPModel4::launchOneGDA()
   // set start SST and endSST of NEP according to results of steady state calculation
   // do not throw NEP if less than 4 stable steady states are found
   // set initial trajectory accordingly
+
+  bool canContinue = false;
+  int start = -1;
+  int end = -1;
   SteadyStatesIndex sstIndex{-1, -1, -1};
-  arrangeSteadyStates(sstIndex);
-  //cout << "arrange steady states OK ? " << canContinue << endl;
-  bool canContinue = sstIndex.indexA != -1 && sstIndex.indexB != -1 && sstIndex.indexSaddle != -1;
+    SteadyStates2PatchIndex sstIndex2{-1, -1, -1, -1, -1};
+  if (studytype == NEP1PATCH)
+  {
+    canContinue = arrangeSteadyStates(sstIndex);
+    start = fromA2B ? sstIndex.indexA : sstIndex.indexB;
+    end = sstIndex.indexSaddle;
+    //cout << "arrange steady states OK ? " << canContinue << endl;
+    //canContinue = sstIndex.indexA != -1 && sstIndex.indexB != -1 && sstIndex.indexSaddle != -1;
+  }
+  else if (studytype == NEP2PATCH)
+  {
+    canContinue = arrangeSteadyStates2PATCH(sstIndex2);
+    start = fromA2B ? sstIndex2.indexAA : sstIndex2.indexBB;
+    end = fromA2B ? sstIndex2.indexBB : sstIndex2.indexAA;
+    //canContinue = sstIndex.indexAA != -1 && sstIndex.indexBB != -1;
+  }
+
+  cout << "Can continue ? " << canContinue << endl;
 
   if (canContinue)
-  {
-      int start, end;
-      start = fromA2B ? sstIndex.indexA : sstIndex.indexB;
-      end = sstIndex.indexSaddle;
+  {      
       //end = fromA2B ?  sstIndex.indexB : sstIndex.indexA;
       
       NEP::getInstance()->sst_stable->setValue(start);
@@ -1248,17 +1451,17 @@ void NEPModel4::launchOneGDA()
       
       // 1- write function customIC for model4
       // 2- if it throws exceptions (if needed) because of failure, move back to using straightline IC 
-      /*
+      
       if (initialConditionNEP == 3)
       {
         NEP::getInstance()->initialConditions->setValueAtIndex(initialConditionNEP); // just make sure NEP instance sill has that value
-        if (!writeCustomIC(fromA2B))
+        if (!writeCustomIC(fromA2B, sstIndex, sstIndex2))
         {
           LOGWARNING("Cannot initialize GDA with custom IC, using straight line instead");
           NEP::getInstance()->initialConditions->setValueAtIndex(0); // move back to using straight line
         }
       }
-      */
+      
       
       // outputfile filename
       //outputfile = "./gda/simID-" + to_string(simID) + "_theta_" + to_string(current_theta) + "_kd_" + to_string(current_kd) + (low2high ? "_low-high" : "_high-low") + ".csv";
@@ -1270,7 +1473,7 @@ void NEPModel4::launchOneGDA()
       NEP::getInstance()->dtau->setValue(dtau);
 
 
-      //cout << "Calling GDA start" << endl;
+      cout << "Calling GDA start" << endl;
       // launch one gradient descent ascent
       NEP::getInstance()->startDescent->trigger();
       
@@ -1291,60 +1494,82 @@ void NEPModel4::launchOneGDA()
 
 
 
-void NEPModel4::retrieveSteadyStates()
+void NEPModel4::retrieveSteadyStatesFromCalculation()
 {
-  //cout << "--- retrieveSteadyStates() ---" << endl;
-  if (studytype == STEADYSTATES)
+  //cout << "--- retrieveSteadyStatesFromCalculation() ---" << endl;
+  for (auto & sst : simul->steadyStatesList->arraySteadyStates)
   {
-    for (auto & sst : simul->steadyStatesList->arraySteadyStates)
-    {
-      //if (sst.isStable)
-    // {
-        SteadyState copySST(sst);
-        Model4SteadyState m4sst;
-        m4sst.steadyState = copySST;
-        m4sst.barr = current_barr;
-        m4sst.deltaG = current_dg;
-        m4sst.kd = current_kd;
-        m4sst.simID = simID;
-        steadyStates.add(m4sst);
-    // }
-    }
-  }
-  else if (studytype == STEADYSTATES_SIMU)
-  {
-    // build a steady state in the emergens format
-    SteadyState sst;
-    sst.isStable = true;
-    sst.isBorder = false;
-    sst.warning = false;
-    sst.positiveEigenVal = 0; 
-    sst.isPartiallyStable = false;
-    sst.isDiagonalized = false;
-    State state;
-    for (auto& se : simul->entities)
-    {
-      state.add(std::make_pair(se, se->concent.getUnchecked(0)));
-    }
-    sst.state = state;
-
-    // store in local format
-    Model4SteadyState m4sst; 
-    m4sst.steadyState = sst;
+    SteadyState copySST(sst);
+    Model4SteadyState m4sst;
+    m4sst.steadyState = copySST;
     m4sst.barr = current_barr;
     m4sst.deltaG = current_dg;
     m4sst.kd = current_kd;
     m4sst.simID = simID;
-    if (!isSteadyStateAlreadyIn(m4sst, tempSteadyStates))
-    {
-      //cout << "adding steady state !" << endl;
-      tempSteadyStates.add(m4sst);
-    }
-  //  else
-  //    cout << "not adding steady state because already present !" << endl;
+    steadyStates.add(m4sst);
+  }
+}
+
+
+void NEPModel4::retrieveSteadyStatesFromSimu(ConcentrationGrid & cg)
+{
+  //cout << "--- retrieveSteadyStatesFromSimu() ---" << endl;
+  /*
+  // build a steady state in the emergens format
+  SteadyState sst;
+  sst.isStable = true;
+  sst.isBorder = false;
+  sst.warning = false;
+  sst.positiveEigenVal = 0; 
+  sst.isPartiallyStable = false;
+  sst.isDiagonalized = false;
+  State state;
+  for (auto& se : simul->entities)
+  {
+    state.add(std::make_pair(se, se->concent.getUnchecked(0)));
+  }
+  sst.state = state;
+  */
+
+  juce::Array<std::pair<int, float>> sst;
+  for (auto & [key, val] : cg)
+  {
+    //cout << "key = " << key.first << "," << key.second << "\tval = " << val << endl;
+    std::pair<int, float> p(key.second, val);
+    sst.add(p);
   }
 
+  //cout << "size of array conc : " << sst.size() << endl;
+
+  // sort w.r.t sim entity ID
+  std::sort(sst.begin(), sst.end(), [] (const pair<int, float>& a, const pair<int, float>& b)
+  {
+    return a.first < b.first;
+  });
+
+  // store in local format
+  Model4SteadyState m4sst; 
+  //m4sst.steadyState = sst;
+  m4sst.seIDsteadyState = sst;
+  m4sst.barr = current_barr;
+  m4sst.deltaG = current_dg;
+  m4sst.kd = current_kd;
+  m4sst.simID = simID;
+  
+  
+  if (!isSteadyStateAlreadyIn(m4sst, tempSteadyStates))
+  {
+  //  cout << "adding steady state !" << endl;
+    tempSteadyStates.add(m4sst);
+  }
+  //else
+  //  cout << "not adding steady state because already present !" << endl;
+  
+
 }
+
+
+
 
 
 void NEPModel4::saveToMetadata(const bool & steadyStateOK)
@@ -1372,6 +1597,7 @@ void NEPModel4::saveToMetadata(const bool & steadyStateOK)
 
 void NEPModel4::saveSteadyStatesToFile()
 {
+  cout << "saveSteadyStatesToFile" << endl;
   ofstream out;
   outputfile = outputdir + "/steadyStates.csv";
   out.open(outputfile, ios::trunc | ios::out);
@@ -1389,9 +1615,19 @@ void NEPModel4::saveSteadyStatesToFile()
   for (auto & m4sst : steadyStates)
   {
     out << m4sst.simID << "," << m4sst.deltaG << "," << m4sst.barr << "," << m4sst.kd << "," << m4sst.steadyState.isStable << "," << m4sst.steadyState.isBorder;
-    for (auto & p : m4sst.steadyState.state)
-      out << "," << p.second;
-    out << std::endl;
+    
+    if (studytype == STEADYSTATES)
+    {
+      for (auto & p : m4sst.steadyState.state)
+        out << "," << p.second;
+      out << std::endl;
+    }
+    else if (studytype == STEADYSTATES_SIMU)
+    {
+      for (auto & p : m4sst.seIDsteadyState)
+        out << "," << p.second;
+      out << std::endl;
+    }
   }
 
 
@@ -1615,6 +1851,7 @@ void NEPModel4::loadPrecalculatedSST(const juce::String & filename)
 void NEPModel4::passSteadyStatesToSimulation()
 {
   //bool success = true;
+  //cout << "passSteadyStatesToSimulation()" << endl;
 
   Parameters p{current_dg, current_barr, current_kd};
 
@@ -1639,6 +1876,8 @@ void NEPModel4::passSteadyStatesToSimulation()
 
   simul->setSteadyStateList(ssts);
 
+ // cout << "Passing " << ssts.size() << " steady states" << endl;
+ // cout << "Passed " << simul->steadyStatesList->arraySteadyStates.size() << " steady states" << endl;
 
   //return success;
 
@@ -1712,7 +1951,7 @@ void NEPModel4::newMessage(const Simulation::SimulationEvent &ev)
 		// launch next gradient descent ascent
     if (studytype == STEADYSTATES)
     {
-      retrieveSteadyStates();
+      retrieveSteadyStatesFromCalculation();
       saveToMetadata(true);
       updateInternalParameters();
       proceedToNext_dGbarr();
@@ -1746,25 +1985,31 @@ void NEPModel4::newMessage(const Simulation::SimulationEvent &ev)
 
 	case Simulation::SimulationEvent::NEWRUN:
 	{
+    ConcentrationGrid cg = ev.entityValues;
+    retrieveSteadyStatesFromSimu(cg);
 	}
 	break;
 
 	case Simulation::SimulationEvent::FINISHED:
 	{
+    /*
     if (initialConditions_sst_simu.size() > 0)
     {
       //cout << "received SimulationEvent::FINISHED and proceed to next simu" << endl;
       retrieveSteadyStates();
       requestSteadyStateSimulation();
     }
-    else // proceed to next dg_barr values
-    {
-      cout << "received SimulationEvent::FINISHED and proceed to next dg-barr-kd values" << endl;
-      retrieveSteadyStates();
+      */
+   // else // proceed to next dg_barr values
+   // {
+      //cout << "received SimulationEvent::FINISHED and proceed to next dg-barr-kd values" << endl;
+      ConcentrationGrid cg = ev.entityValues;
+      retrieveSteadyStatesFromSimu(cg);
       saveToMetadata(true);
       updateInternalParameters();
       proceedToNext_dGbarr();
-    }
+    //}
+    
 	}
 
 	} // end switch
